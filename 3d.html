@@ -2010,7 +2010,7 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
   </div>
 
   <aside class="panel">
-    <div class="brand"><h1>Everest Métré 3D</h1><span>LiDAR HD · IGN</span><a class="back" href="./">← Métré</a></div>
+    <div class="brand"><h1>Everest Métré 3D</h1><span>LiDAR HD · IGN</span><a class="back" id="retourMetre" href="./">← Métré</a></div>
 
     <form class="search" id="form" autocomplete="off">
       <label for="q">Adresse du chantier</label>
@@ -2751,6 +2751,19 @@ $('form').addEventListener('submit', (e) => { e.preventDefault(); sugg.hidden = 
 // Lien direct : 3d.html#49.3312,-0.4221 ou, depuis la fiche, 3d.html#49.3312,-0.4221;BATIMENT000…
 const h = decodeURIComponent(location.hash.slice(1));
 if (h) { const [coords, cible] = h.split(';'); q.value = coords; run(coords, cible); }
+</script>
+<script>
+(() => {
+  const a = document.getElementById('retourMetre'); if (!a) return;
+  const depuisV3 = new URLSearchParams(location.search).get('depuis') === 'v3';
+  let dansCadre = false; try { dansCadre = window.parent !== window; } catch (e) { dansCadre = true; }
+  if (dansCadre) a.textContent = '← Fiche';
+  else if (depuisV3) a.href = 'v3/#/devis';
+  a.addEventListener('click', (e) => {
+    if (dansCadre) { e.preventDefault(); window.parent.postMessage({ everest: 'fermer3d' }, location.origin); return; }
+    if (window.opener) { e.preventDefault(); window.close(); setTimeout(() => { location.href = a.href; }, 300); }
+  });
+})();
 </script>
 </body>
 </html>
