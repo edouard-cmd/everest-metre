@@ -1,0 +1,35 @@
+# Serveur de publication Everest — Cloudflare Workers (offre gratuite)
+name = "everest-publication"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+# toutes les 5 minutes : publie les posts arrivés à l'heure
+[triggers]
+crons = ["*/5 * * * *"]
+
+# espace de stockage : remplacer l'id par celui donné par
+#   npx wrangler kv namespace create EV
+[[kv_namespaces]]
+binding = "EV"
+id = "A_REMPLACER"
+
+# Workers AI : transcription de la voix et rédaction des posts (gratuit jusqu'à 10 000 unités par jour)
+[ai]
+binding = "AI"
+
+[vars]
+# adresse de l'appli (pour autoriser ses appels)
+APP_ORIGIN = "https://edouard-cmd.github.io"
+# version de l'API Meta
+GRAPH_VERSION = "v26.0"
+# modèle qui rédige les posts (Workers AI)
+MODELE_TEXTE = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+
+# Secrets à poser une fois (jamais dans ce fichier) :
+#   npx wrangler secret put APP_KEY              (clé à recopier dans l'appli, Réglages)
+#   npx wrangler secret put META_APP_ID
+#   npx wrangler secret put META_APP_SECRET
+#   npx wrangler secret put META_CONFIG_ID       (seulement avec Facebook Login for Business)
+#   npx wrangler secret put GOOGLE_CLIENT_ID
+#   npx wrangler secret put GOOGLE_CLIENT_SECRET
+#   npx wrangler secret put ANTHROPIC_API_KEY    (option : rédaction par Claude)
