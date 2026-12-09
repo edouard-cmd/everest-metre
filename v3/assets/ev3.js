@@ -1093,489 +1093,638 @@
       niveler();
     }
 
-    // Grille des étiquettes (indices globaux : maille gx couvre [gx*cs, (gx+1)*cs]).
-    // Toute la construction dépend des plans PL : on la rejoue après avoir remis les égouts à niveau.
+    // Construction de la maquette par un réseau de sommets partagés.
+    // Les pans sont lus sur la grille des mailles, puis chaque limite est
+    // redessinée sur sa vraie ligne : l'intersection de deux plans (faîtage,
+    // arêtier, noue), le contour du toit (égout, rive) ou la ligne d'un ressaut.
+    // Chaque coin n'existe qu'une fois et tous les pans qui s'y touchent en
+    // reprennent la position ET la hauteur : pas de fente, pas d'arête en l'air.
     const construire = () => {
-    const lab = new Map();
-    const K = (i, j) => i + ',' + j;
-    pans.forEach((p, k) => { for (const [x, y] of p.cells) lab.set(K(Math.floor(x / cs), Math.floor(y / cs)), k); });
-    // Mailles de l'emprise sans point : on les donne au pan voisin (pas de trou dans la maquette).
-    const bb = polygonsBounds(polys);
-    const vides = [];
-    for (let gx = Math.floor(bb.minX / cs); gx * cs <= bb.maxX; gx++) for (let gy = Math.floor(bb.minY / cs); gy * cs <= bb.maxY; gy++) {
-      if (lab.has(K(gx, gy))) continue;
-      if (inPolygons((gx + 0.5) * cs, (gy + 0.5) * cs, polys)) vides.push([gx, gy]);
-    }
-    for (let pass = 0; pass < 60 && vides.length; pass++) {
-      const reste = [];
-      const ajouts = [];
-      for (const [gx, gy] of vides) {
-        let v;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { v = lab.get(K(gx + dx, gy + dy)); if (v !== undefined) break; }
-        if (v !== undefined) ajouts.push([gx, gy, v]); else reste.push([gx, gy]);
-      }
-      for (const [gx, gy, v] of ajouts) lab.set(K(gx, gy), v);
-      vides.length = 0; vides.push(...reste);
-    }
-    const at = (gx, gy) => { const v = lab.get(K(gx, gy)); return v === undefined ? -1 : v; };
+      const K = (i, j) => i + ',' + j;
+      const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 
-    // Contour extérieur d'un pan sur la grille (arêtes de mailles, sens trigonométrique).
-    function contour(k) {
-      const next = new Map();
-      for (const [kk, v] of lab) {
-        if (v !== k) continue;
-        const [i, j] = kk.split(',').map(Number);
-        const add = (a, b) => { const s = K(a[0], a[1]); if (!next.has(s)) next.set(s, []); next.get(s).push(b); };
-        if (at(i, j - 1) !== k) add([i, j], [i + 1, j]);
-        if (at(i + 1, j) !== k) add([i + 1, j], [i + 1, j + 1]);
-        if (at(i, j + 1) !== k) add([i + 1, j + 1], [i, j + 1]);
-        if (at(i - 1, j) !== k) add([i, j + 1], [i, j]);
-      }
-      let best = [];
-      const tous = [];
-      const vus = new Set();
-      for (const s0 of next.keys()) {
-        if (vus.has(s0)) continue;
-        const loop = [];
-        let s = s0, garde = 0;
-        while (garde++ < 100000) {
-          vus.add(s);
-          const [i, j] = s.split(',').map(Number);
-          loop.push([i, j]);
-          const outs = next.get(s);
-          if (!outs || !outs.length) break;
-          const n = outs.shift();
-          s = K(n[0], n[1]);
-          if (s === s0) break;
-        }
-        if (loop.length > best.length) best = loop;
-        tous.push(loop);
-      }
-      // Toutes les boucles extérieures (sens trigonométrique) : un pan coupé en
-      // deux morceaux par un autre pan (lucarne, appentis) garde ses deux morceaux.
-      const ext = tous.filter((l) => {
+      // --- contour du toit : anneaux ouverts, extérieur dans le sens trigonométrique
+      const anneaux = [];
+      for (const rings of polys) rings.forEach((ring, ri) => {
+        let r = ring.map((q) => [q[0], q[1]]);
+        if (r.length > 1 && dist(r[0], r[r.length - 1]) < 1e-9) r = r.slice(0, -1);
+        if (r.length < 3) return;
         let a2 = 0;
-        for (let q = 0; q < l.length; q++) { const u = l[q], v = l[(q + 1) % l.length]; a2 += u[0] * v[1] - v[0] * u[1]; }
-        return a2 * cs * cs / 2 >= 0.75;
-      }).map((l) => l.map(([i, j]) => [i * cs, j * cs]));
-      return ext.length ? ext : [best.map(([i, j]) => [i * cs, j * cs])];
-    }
+        for (let i = 0; i < r.length; i++) { const u = r[i], v = r[(i + 1) % r.length]; a2 += u[0] * v[1] - v[0] * u[1]; }
+        if ((a2 < 0) !== (ri > 0)) r.reverse();
+        const cum = [0];
+        for (let i = 0; i < r.length; i++) cum.push(cum[i] + dist(r[i], r[(i + 1) % r.length]));
+        anneaux.push({ r, cum, L: cum[r.length] });
+      });
+      const surContour = (p) => {
+        let best = null;
+        anneaux.forEach((R, ri) => {
+          const r = R.r;
+          for (let i = 0; i < r.length; i++) {
+            const a = r[i], b = r[(i + 1) % r.length], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1e-12;
+            const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+            const q = [a[0] + t * dx, a[1] + t * dy], d = dist(q, p);
+            if (!best || d < best.d) best = { ri, i, a, b, q, d, s: R.cum[i] + t * Math.sqrt(l2) };
+          }
+        });
+        return best;
+      };
+      const coinsContour = [];
+      for (const R of anneaux) for (const c of R.r) coinsContour.push(c);
+      const coinProche = (p, rmax) => { let best = null, bd = rmax; for (const c of coinsContour) { const d = dist(c, p); if (d < bd) { bd = d; best = c; } } return best; };
 
-    function dp(pts, tol) {
-      if (pts.length < 3) return pts.slice();
-      const [a, b] = [pts[0], pts[pts.length - 1]];
-      let im = -1, dm = 0;
-      const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-9;
-      for (let i = 1; i < pts.length - 1; i++) {
-        const d = Math.abs((b[0] - a[0]) * (a[1] - pts[i][1]) - (a[0] - pts[i][0]) * (b[1] - a[1])) / L;
-        if (d > dm) { dm = d; im = i; }
+      // --- grille des étiquettes, bornée au contour
+      const bb = polygonsBounds(polys);
+      const gx0 = Math.floor(bb.minX / cs) - 2, gx1 = Math.ceil(bb.maxX / cs) + 2;
+      const gy0 = Math.floor(bb.minY / cs) - 2, gy1 = Math.ceil(bb.maxY / cs) + 2;
+      const dedans = new Set();
+      for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) if (inPolygons((gx + 0.5) * cs, (gy + 0.5) * cs, polys)) dedans.add(K(gx, gy));
+      const lab = new Map();
+      pans.forEach((p, k) => { for (const [x, y] of p.cells) { const kk = K(Math.floor(x / cs), Math.floor(y / cs)); if (dedans.has(kk)) lab.set(kk, k); } });
+      const at = (i, j) => { const v = lab.get(K(i, j)); return v === undefined ? -1 : v; };
+      const N4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      const N8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+      // mailles de l'emprise sans point : au pan voisin
+      {
+        let vides = [...dedans].filter((kk) => !lab.has(kk)).map((kk) => kk.split(',').map(Number));
+        for (let pass = 0; pass < 200 && vides.length; pass++) {
+          const reste = [], ajouts = [];
+          for (const [i, j] of vides) {
+            const cnt = new Map();
+            for (const [di, dj] of N4) { const v = at(i + di, j + dj); if (v >= 0) cnt.set(v, (cnt.get(v) || 0) + 1); }
+            if (!cnt.size) { reste.push([i, j]); continue; }
+            ajouts.push([i, j, [...cnt.entries()].sort((a, b) => b[1] - a[1])[0][0]]);
+          }
+          if (!ajouts.length) break;
+          for (const [i, j, v] of ajouts) lab.set(K(i, j), v);
+          vides = reste;
+        }
       }
-      if (dm <= tol) return [a, b];
-      const g = dp(pts.slice(0, im + 1), tol), d2 = dp(pts.slice(im), tol);
-      return g.slice(0, -1).concat(d2);
-    }
-    function simplifier(loop, tol) {
-      if (loop.length < 4) return loop;
-      // coupe la boucle au point le plus éloigné du premier
-      let im = 0, dm = 0;
-      for (let i = 1; i < loop.length; i++) { const d = Math.hypot(loop[i][0] - loop[0][0], loop[i][1] - loop[0][1]); if (d > dm) { dm = d; im = i; } }
-      const a = dp(loop.slice(0, im + 1), tol), b = dp(loop.slice(im).concat([loop[0]]), tol);
-      return a.slice(0, -1).concat(b.slice(0, -1));
-    }
+      // petits îlots (< 0,8 m²) rendus au pan qui les entoure, puis lissage des bords en dents de scie
+      for (let pass = 0; pass < 3; pass++) {
+        const vus = new Set();
+        let change = false;
+        for (const [kk0, k] of [...lab]) {
+          if (vus.has(kk0) || lab.get(kk0) !== k) continue;
+          const comp = [kk0];
+          vus.add(kk0);
+          for (let q = 0; q < comp.length; q++) {
+            const [i, j] = comp[q].split(',').map(Number);
+            for (const [di, dj] of N4) { const nk = K(i + di, j + dj); if (!vus.has(nk) && lab.get(nk) === k) { vus.add(nk); comp.push(nk); } }
+          }
+          if (comp.length * cs * cs >= 0.8) continue;
+          const cnt = new Map();
+          for (const c of comp) {
+            const [i, j] = c.split(',').map(Number);
+            for (const [di, dj] of N8) { const v = at(i + di, j + dj); if (v >= 0 && v !== k) cnt.set(v, (cnt.get(v) || 0) + 1); }
+          }
+          if (!cnt.size) continue;
+          const v = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0][0];
+          for (const c of comp) lab.set(c, v);
+          change = true;
+        }
+        if (!change) break;
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        const maj = [];
+        for (const [kk, k] of lab) {
+          const [i, j] = kk.split(',').map(Number);
+          const cnt = new Map();
+          for (const [di, dj] of N8) { const v = at(i + di, j + dj); if (v >= 0) cnt.set(v, (cnt.get(v) || 0) + 1); }
+          let best = k, bn = cnt.get(k) || 0;
+          for (const [l, n] of cnt) if (n > bn) { best = l; bn = n; }
+          if (best !== k && bn >= 6) maj.push([kk, best]);
+        }
+        if (!maj.length) break;
+        for (const [kk, l] of maj) lab.set(kk, l);
+      }
 
-    const ligne = (k, o) => ({ A: PL[k].a - PL[o].a, B: PL[k].b - PL[o].b, C: PL[k].c - PL[o].c });
-    const projLigne = (p, L) => { const f = (L.A * p[0] + L.B * p[1] + L.C) / (L.A * L.A + L.B * L.B || 1e-12); return [p[0] - f * L.A, p[1] - f * L.B]; };
-    const projSeg = (p) => {
-      let best = null, bd = Infinity;
-      for (const [a, b] of segs) {
-        const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1e-12;
-        const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
-        const q = [a[0] + t * dx, a[1] + t * dy], d = Math.hypot(q[0] - p[0], q[1] - p[1]);
-        if (d < bd) { bd = d; best = { q, a, b }; }
-      }
-      return best;
-    };
-    const interLigneSeg = (L, s) => {
-      const [a, b] = [s.a, s.b], fa = L.A * a[0] + L.B * a[1] + L.C, fb = L.A * b[0] + L.B * b[1] + L.C;
-      if (Math.abs(fa - fb) < 1e-12) return null;
-      const t = fa / (fa - fb);
-      if (t < -0.25 || t > 1.25) return null;
-      return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-    };
-    const interLignes = (L1, L2) => {
-      const det = L1.A * L2.B - L2.A * L1.B;
-      if (Math.abs(det) < 1e-9) return null;
-      return [(-L1.C * L2.B + L2.C * L1.B) / det, (-L1.A * L2.C + L2.A * L1.C) / det];
-    };
-    const inter3 = (k, o, q) => interLignes(ligne(k, o), ligne(k, q));
-    const proche = (p, q, r) => p && Math.hypot(p[0] - q[0], p[1] - q[1]) < r;
-    const ligneSeg = (sg) => { const A = sg.b[1] - sg.a[1], B = -(sg.b[0] - sg.a[0]), n = Math.hypot(A, B) || 1e-12; return { A: A / n, B: B / n, C: -(A * sg.a[0] + B * sg.a[1]) / n }; };
-    const coins = [];
-    for (const rings of polys) for (const r of rings) for (let i = 0; i + 1 < r.length; i++) coins.push([r[i][0], r[i][1]]);
-    const coinProche = (p, rmax) => { let best = null, bd = rmax; for (const c of coins) { const d = Math.hypot(c[0] - p[0], c[1] - p[1]); if (d < bd) { bd = d; best = c; } } return best; };
-    // Segment du contour que longe l'arête (v, w) : celui le plus proche de son milieu
-    const segLeLong = (v, w) => projSeg([(v[0] + w[0]) / 2, (v[1] + w[1]) / 2]);
-    // Projection d'un point sur un segment (bornée aux extrémités)
-    const projSurSeg = (p, sg) => {
-      const dx = sg.b[0] - sg.a[0], dy = sg.b[1] - sg.a[1], l2 = dx * dx + dy * dy || 1e-12;
-      const t = Math.max(0, Math.min(1, ((p[0] - sg.a[0]) * dx + (p[1] - sg.a[1]) * dy) / l2));
-      return [sg.a[0] + t * dx, sg.a[1] + t * dy];
-    };
-    // À droite de l'arête (v, w), est-on hors du bâtiment ?
-    const dehorsADroite = (v, w) => {
-      const dx = w[0] - v[0], dy = w[1] - v[1], L = Math.hypot(dx, dy) || 1;
-      return at(Math.floor(((v[0] + w[0]) / 2 + (dy / L) * 0.35) / cs), Math.floor(((v[1] + w[1]) / 2 - (dx / L) * 0.35) / cs)) < 0;
-    };
-
-    // Ressauts : la limite entre deux pans parallèles est une droite, calée sur
-    // un axe du bâtiment quand elle en est proche. On la lit sur la grille.
-    const steps = new Map();
-    const stepOf = (a, b) => steps.get(Math.min(a, b) + '-' + Math.max(a, b));
-    const distStep = (S, p) => Math.abs(S.A * p[0] + S.B * p[1] + S.C);
-    // Ressaut du pan k passant à moins de `r` du point p (le bord d'un pan est
-    // souvent déchiqueté près d'un ressaut : les étiquettes voisines ne suffisent pas)
-    const stepProche = (k, p, r) => {
-      let best = null, bd = r;
-      for (const [key, S] of steps) {
-        const [u, v] = key.split('-').map(Number);
-        if (u !== k && v !== k) continue;
-        const d = distStep(S, p);
-        if (d < bd) { bd = d; best = S; }
-      }
-      return best;
-    };
-    const surUnStep = (p) => { for (const S of steps.values()) if (distStep(S, p) < 0.05) return true; return false; };
-    {
-      const bords = new Map();
+      // --- droites candidates : intersection des plans de deux pans voisins (ou ligne du ressaut s'ils sont parallèles)
+      const steps = new Map();
+      const voisinage = new Map();
       for (const [kk, k] of lab) {
         const [i, j] = kk.split(',').map(Number);
-        for (const [di, dj] of [[1, 0], [0, 1]]) {
+        for (const [di, dj] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
           const o = at(i + di, j + dj);
-          if (o < 0 || o === k || !parallele(k, o)) continue;
+          if (o < 0 || o === k) continue;
           const key = Math.min(k, o) + '-' + Math.max(k, o);
-          if (!bords.has(key)) bords.set(key, []);
-          bords.get(key).push([(i + 0.5 + di / 2) * cs, (j + 0.5 + dj / 2) * cs]);
+          if (!voisinage.has(key)) voisinage.set(key, []);
+          voisinage.get(key).push([(i + 0.5 + di / 2) * cs, (j + 0.5 + dj / 2) * cs]);
         }
       }
-      const r = (axe * Math.PI) / 180;
-      for (const [key, pts] of bords) {
-        if (pts.length * cs < 1.0) continue;
+      const rAxe = (axe * Math.PI) / 180;
+      const candidates = [];
+      // droite ajustée sur la limite observée entre deux pans (calée sur un axe du bâtiment quand elle en est proche)
+      const droiteObservee = (ps) => {
         let mx = 0, my = 0;
-        for (const p of pts) { mx += p[0]; my += p[1]; }
-        mx /= pts.length; my /= pts.length;
+        for (const p of ps) { mx += p[0]; my += p[1]; }
+        mx /= ps.length; my /= ps.length;
         let sxx = 0, sxy = 0, syy = 0;
-        for (const p of pts) { const dx = p[0] - mx, dy = p[1] - my; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+        for (const p of ps) { const dx = p[0] - mx, dy = p[1] - my; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
         const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
         let d = [Math.cos(ang), Math.sin(ang)];
-        for (const c of [[Math.cos(r), Math.sin(r)], [-Math.sin(r), Math.cos(r)]]) {
+        for (const c of [[Math.cos(rAxe), Math.sin(rAxe)], [-Math.sin(rAxe), Math.cos(rAxe)]]) {
           const dot = d[0] * c[0] + d[1] * c[1];
           if (Math.abs(dot) > Math.cos((10 * Math.PI) / 180)) { d = dot > 0 ? c : [-c[0], -c[1]]; break; }
         }
-        steps.set(key, { A: -d[1], B: d[0], C: d[1] * mx - d[0] * my });
-      }
-    }
-    const surUnRessautDe = (o, a, b) => {
-      for (const [key, S] of steps) {
-        const [u, v] = key.split('-').map(Number);
-        if (u !== o && v !== o) continue;
-        if (Math.abs(S.A * a[0] + S.B * a[1] + S.C) < 0.05 && Math.abs(S.A * b[0] + S.B * b[1] + S.C) < 0.05) return true;
-      }
-      return false;
-    };
-
-    // Points où trois pans se rencontrent (bout de faîtage, pied de noue…) :
-    // repérés sur la grille, placés exactement à l'intersection des trois plans.
-    const triples = [];
-    {
-      const vus = new Set();
-      for (const kk of lab.keys()) {
-        const [i, j] = kk.split(',').map(Number);
-        const s3 = new Set([at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1), at(i + 2, j), at(i, j + 2), at(i + 2, j + 1), at(i + 1, j + 2), at(i + 2, j + 2)]);
-        const ls = [...s3].filter((l) => l >= 0).sort((x, y) => x - y);
-        if (ls.length !== 3) continue;
-        if (parallele(ls[0], ls[1]) || parallele(ls[0], ls[2]) || parallele(ls[1], ls[2])) continue;
-        const cle = ls.join('-');
-        if (vus.has(cle)) continue;
-        vus.add(cle);
-        const x = inter3(ls[0], ls[1], ls[2]);
-        const ref = [(i + 1.5) * cs, (j + 1.5) * cs];
-        if (x && Math.hypot(x[0] - ref[0], x[1] - ref[1]) < 2.5) triples.push({ ls, p: x });
-      }
-    }
-    const caleTriple = (k, w) => {
-      let best = null, bd = 1.2;
-      for (const T of triples) {
-        if (!T.ls.includes(k)) continue;
-        const d = Math.hypot(T.p[0] - w[0], T.p[1] - w[1]);
-        if (d < bd) { bd = d; best = T.p; }
-      }
-      return best || w;
-    };
-
-    const faces2d = [];
-    pans.forEach((p, k) => { for (const brut of contour(k)) {
-      if (brut.length < 4) continue;
-      const simp = simplifier(brut, 0.45);
-      // Là où l'arête de k longe le ressaut de deux autres pans, la simplification
-      // a effacé le décrochement : on remet un sommet au croisement avec le ressaut.
-      for (const [key, S] of steps) {
-        const [a, b] = key.split('-').map(Number);
-        if (a === k || b === k) continue;
-        for (let i = 0; i < simp.length; i++) {
-          const p0 = simp[i], q0 = simp[(i + 1) % simp.length];
-          const fp = S.A * p0[0] + S.B * p0[1] + S.C, fq = S.A * q0[0] + S.B * q0[1] + S.C;
-          if (fp * fq >= 0) continue;
-          const t = fp / (fp - fq), c = [p0[0] + t * (q0[0] - p0[0]), p0[1] + t * (q0[1] - p0[1])];
-          const dx = q0[0] - p0[0], dy = q0[1] - p0[1], L = Math.hypot(dx, dy) || 1;
-          const ech = (s) => at(Math.floor((c[0] + (dx / L) * s + (dy / L) * 0.35) / cs), Math.floor((c[1] + (dy / L) * s - (dx / L) * 0.35) / cs));
-          const s1 = ech(-0.5), s2 = ech(0.5);
-          if (!((s1 === a && s2 === b) || (s1 === b && s2 === a))) continue;
-          simp.splice(i + 1, 0, c); i++;
+        return { A: -d[1], B: d[0], C: d[1] * mx - d[0] * my };
+      };
+      for (const [key, ps] of voisinage) {
+        if (ps.length * cs < 0.6) continue;
+        const [k, o] = key.split('-').map(Number);
+        if (parallele(k, o)) {
+          const L = droiteObservee(ps);
+          steps.set(key, L);
+          candidates.push(Object.assign({ i: k, j: o, marche: true }, L));
+          continue;
+        }
+        const A = PL[k].a - PL[o].a, B = PL[k].b - PL[o].b, C = PL[k].c - PL[o].c, n = Math.hypot(A, B);
+        let m = Infinity;
+        if (n > 1e-9) {
+          const L = { A: A / n, B: B / n, C: C / n };
+          m = 0; for (const p of ps) m += Math.abs(L.A * p[0] + L.B * p[1] + L.C);
+          m /= ps.length;
+          // une intersection qui passe loin de la limite observée ne la décrit pas : on ne la propose pas
+          if (m <= 2.5) candidates.push(Object.assign({ i: k, j: o }, L));
+        }
+        // limite observée loin de l'intersection des deux plans : une marche (rive au-dessus d'un toit plus bas)
+        // (seulement si la marche est vraisemblable : moins de 1,5 m de haut en moyenne)
+        if (m > 0.6 && ps.length * cs >= 1.5) {
+          let dz = 0; for (const p of ps) dz += Math.abs(zOf(k, p[0], p[1]) - zOf(o, p[0], p[1]));
+          if (dz / ps.length <= 1.5) candidates.push(Object.assign({ i: k, j: o, marche: true }, droiteObservee(ps)));
         }
       }
-      const pts = [];
-      const pousser = (w) => { const last = pts[pts.length - 1]; if (!last || Math.hypot(w[0] - last[0], w[1] - last[1]) > 0.1) pts.push(w); };
-      for (let vi = 0; vi < simp.length; vi++) {
-        const v = simp[vi], vPrev = simp[(vi - 1 + simp.length) % simp.length], vNext = simp[(vi + 1) % simp.length];
-        // mur longé par l'arête qui arrive et par celle qui part (quand elles sont au bord)
-        const murAvant = dehorsADroite(vPrev, v) ? segLeLong(vPrev, v) : null;
-        const murApres = dehorsADroite(v, vNext) ? segLeLong(v, vNext) : null;
-        const mur = murApres || murAvant;
-        // étiquettes autour du sommet (rayon 2 mailles)
-        const gi = Math.round(v[0] / cs), gj = Math.round(v[1] / cs), cnt = new Map();
-        for (let di = -2; di < 2; di++) for (let dj = -2; dj < 2; dj++) { const l = at(gi + di, gj + dj); cnt.set(l, (cnt.get(l) || 0) + 1); }
-        const voisins = [...cnt.entries()].filter(([l]) => l !== k && l >= 0).sort((a, b) => b[1] - a[1]).map(([l]) => l);
-        const autres = voisins.filter((l) => !parallele(k, l));
-        const paras = voisins.filter((l) => parallele(k, l));
-        const dehors = cnt.has(-1);
-        const S = (paras.length ? stepOf(k, paras[0]) : null) || stepProche(k, v, 0.8);
-        const SS = autres.length >= 2 && parallele(autres[0], autres[1]) ? stepOf(autres[0], autres[1]) : null;
-        let w = v;
-        if (SS) {
-          // k longe le ressaut de deux autres pans : son arête y fait un petit
-          // décrochement, d'un bout de faîtage à l'autre.
-          const Pa = interLignes(ligne(k, autres[0]), SS), Pb = interLignes(ligne(k, autres[1]), SS);
-          if (proche(Pa, v, 1.5) && proche(Pb, v, 1.5)) {
-            const prev = simp[(vi - 1 + simp.length) % simp.length];
-            const dx = v[0] - prev[0], dy = v[1] - prev[1], L = Math.hypot(dx, dy) || 1;
-            const lab1 = at(Math.floor(((prev[0] + v[0]) / 2 + (dy / L) * 0.35) / cs), Math.floor(((prev[1] + v[1]) / 2 - (dx / L) * 0.35) / cs));
-            if (lab1 === autres[1]) { pousser(Pb); pousser(Pa); } else { pousser(Pa); pousser(Pb); }
-            continue;
+
+      // --- grille fine (10 cm) découpée par les droites candidates : chaque morceau prend un pan
+      const g = 0.1;
+      const fx0 = Math.floor(bb.minX / g) - 1, fy0 = Math.floor(bb.minY / g) - 1;
+      const FW = Math.ceil(bb.maxX / g) + 2 - fx0, FH = Math.ceil(bb.maxY / g) + 2 - fy0;
+      const nl = candidates.length;
+      const morceau = new Int32Array(FW * FH).fill(-1);
+      const signe = new Uint8Array(FW * FH * Math.max(1, nl));
+      for (let v = 0; v < FH; v++) for (let u = 0; u < FW; u++) {
+        const x = (fx0 + u + 0.5) * g, y = (fy0 + v + 0.5) * g;
+        if (!inPolygons(x, y, polys)) continue;
+        const p = v * FW + u;
+        morceau[p] = -2;
+        for (let l = 0; l < nl; l++) { const L = candidates[l]; signe[p * nl + l] = L.A * x + L.B * y + L.C > 0 ? 1 : 0; }
+      }
+      const memeSigne = (p, q) => { for (let l = 0; l < nl; l++) if (signe[p * nl + l] !== signe[q * nl + l]) return false; return true; };
+      const nbM = [];
+      for (let p0 = 0; p0 < FW * FH; p0++) {
+        if (morceau[p0] !== -2) continue;
+        const id = nbM.length, pile = [p0];
+        morceau[p0] = id;
+        let n = 0;
+        while (pile.length) {
+          const p = pile.pop(); n++;
+          const u = p % FW, v = (p - u) / FW;
+          for (const [du, dv] of N4) {
+            const uu = u + du, vv = v + dv;
+            if (uu < 0 || vv < 0 || uu >= FW || vv >= FH) continue;
+            const q = vv * FW + uu;
+            if (morceau[q] === -2 && memeSigne(p, q)) { morceau[q] = id; pile.push(q); }
           }
-          const y = projLigne(v, ligne(k, autres[0])); if (proche(y, v, 1.5)) w = y;
-        } else if (S) {
-          if (autres.length >= 1) {
-            const x = interLignes(ligne(k, autres[0]), S);
-            if (proche(x, v, 1.5)) w = x; else { const y = projLigne(v, S); if (proche(y, v, 1.5)) w = y; }
-          } else if (dehors) {
-            const s = mur || projSeg(v), x = s && interLigneSeg(S, s), q = s && projSurSeg(v, s);
-            w = proche(x, v, 1.5) ? x : (q && proche(q, v, 1.0) ? q : v);
-          } else {
-            const x = projLigne(v, S); if (proche(x, v, 1.5)) w = x;
+        }
+        nbM.push(n);
+      }
+      const nM = nbM.length;
+      // voix : les mailles du LiDAR tombées dans chaque morceau
+      const voix = Array.from({ length: nM }, () => new Map());
+      for (let v = 0; v < FH; v++) for (let u = 0; u < FW; u++) {
+        const p = v * FW + u, m = morceau[p];
+        if (m < 0) continue;
+        const k = at(Math.floor(((fx0 + u + 0.5) * g) / cs), Math.floor(((fy0 + v + 0.5) * g) / cs));
+        if (k >= 0) voix[m].set(k, (voix[m].get(k) || 0) + 1);
+      }
+      // voisinage des morceaux : longueur de limite et droite qui les sépare
+      const contact = Array.from({ length: nM }, () => new Map());
+      for (let v = 0; v < FH; v++) for (let u = 0; u < FW; u++) {
+        const p = v * FW + u, m = morceau[p];
+        if (m < 0) continue;
+        for (const [du, dv] of [[1, 0], [0, 1]]) {
+          if (u + du >= FW || v + dv >= FH) continue;
+          const q = (v + dv) * FW + u + du, m2 = morceau[q];
+          if (m2 < 0 || m2 === m) continue;
+          let dl = -1, nd = 0;
+          for (let l = 0; l < nl; l++) if (signe[p * nl + l] !== signe[q * nl + l]) { dl = l; nd++; }
+          const cle = nd === 1 ? dl : -1;
+          for (const [a, b] of [[m, m2], [m2, m]]) {
+            const key = b + ':' + cle;
+            contact[a].set(key, (contact[a].get(key) || 0) + g);
           }
-        } else if (autres.length >= 2) {
-          const x = inter3(k, autres[0], autres[1]);
-          if (proche(x, v, 1.5)) w = x;
-          else { const y = projLigne(v, ligne(k, autres[0])); if (proche(y, v, 1.5)) w = y; }
-        } else if (autres.length === 1 && dehors) {
-          // bout d'arête sur un mur : l'arête rencontre le mur que longe le pan
-          const s = mur || projSeg(v), x = s && interLigneSeg(ligne(k, autres[0]), s), q = s && projSurSeg(v, s);
-          w = proche(x, v, 1.5) ? x : (q && proche(q, v, 1.0) ? q : v);
-        } else if (autres.length === 1) {
-          const x = projLigne(v, ligne(k, autres[0]));
-          if (proche(x, v, 1.5)) w = x;
-        } else if (dehors) {
-          // coin du bâtiment : rencontre des deux murs longés ; sinon, projection sur le mur
+        }
+      }
+      // choix du pan de chaque morceau : coller aux points, et ne faire se toucher deux pans que sur leur droite commune
+      const LAMBDA = 0.3;
+      const etiq = new Int32Array(nM).fill(-1);
+      for (let m = 0; m < nM; m++) { let best = -1, bn = 0; for (const [k, n] of voix[m]) if (n > bn) { bn = n; best = k; } etiq[m] = best; }
+      for (let pass = 0; pass < 50; pass++) {
+        let change = false;
+        for (let m = 0; m < nM; m++) {
+          if (etiq[m] < 0) { // pas de point : le pan voisin le plus présent
+            const cnt = new Map();
+            for (const [key, len] of contact[m]) { const o = etiq[+key.split(':')[0]]; if (o >= 0) cnt.set(o, (cnt.get(o) || 0) + len); }
+            let best = -1, bl = 0; for (const [k, l] of cnt) if (l > bl) { bl = l; best = k; }
+            if (best >= 0) { etiq[m] = best; change = true; }
+          }
+        }
+        for (let m = 0; m < nM; m++) {
+          const cands = new Set(voix[m].keys());
+          for (const key of contact[m].keys()) { const o = etiq[+key.split(':')[0]]; if (o >= 0) cands.add(o); }
+          if (etiq[m] >= 0) cands.add(etiq[m]);
+          let best = etiq[m], be = Infinity;
+          for (const k of cands) {
+            let e = (nbM[m] - (voix[m].get(k) || 0)) * g * g;
+            for (const [key, len] of contact[m]) {
+              const [o, l] = key.split(':').map(Number), lo = etiq[o];
+              if (lo < 0 || lo === k) continue;
+              const L = l >= 0 ? candidates[l] : null;
+              if (L && ((L.i === k && L.j === lo) || (L.i === lo && L.j === k))) continue;
+              e += LAMBDA * len;
+            }
+            if (e < be - 1e-9 || (Math.abs(e - be) < 1e-9 && k === etiq[m])) { be = e; best = k; }
+          }
+          if (best !== etiq[m]) { etiq[m] = best; change = true; }
+        }
+        if (!change) break;
+      }
+      // la grille des pans devient la grille fine
+      lab.clear();
+      for (let v = 0; v < FH; v++) for (let u = 0; u < FW; u++) {
+        const m = morceau[v * FW + u];
+        if (m >= 0 && etiq[m] >= 0) lab.set(K(fx0 + u, fy0 + v), etiq[m]);
+      }
+      // petits restes (< 0,6 m²) au pan qui les entoure
+      for (let pass = 0; pass < 3; pass++) {
+        const vus = new Set();
+        let change = false;
+        for (const [kk0, k] of [...lab]) {
+          if (vus.has(kk0) || lab.get(kk0) !== k) continue;
+          const comp = [kk0];
+          vus.add(kk0);
+          for (let q = 0; q < comp.length; q++) {
+            const [i, j] = comp[q].split(',').map(Number);
+            for (const [di, dj] of N4) { const nk = K(i + di, j + dj); if (!vus.has(nk) && lab.get(nk) === k) { vus.add(nk); comp.push(nk); } }
+          }
+          if (comp.length * g * g >= 0.6) continue;
+          const cnt = new Map();
+          for (const c of comp) {
+            const [i, j] = c.split(',').map(Number);
+            for (const [di, dj] of N4) { const v = at(i + di, j + dj); if (v >= 0 && v !== k) cnt.set(v, (cnt.get(v) || 0) + 1); }
+          }
+          if (!cnt.size) continue;
+          const v = [...cnt.entries()].sort((x, y) => y[1] - x[1])[0][0];
+          for (const c of comp) lab.set(c, v);
+          change = true;
+        }
+        if (!change) break;
+      }
+
+      // --- limites entre étiquettes : arêtes de la grille, sens tel que `gauche` est à gauche
+      const bords = new Map(); // clé -> { a, b, gauche, droite }
+      const aretesDe = new Map(); // sommet -> clés des bords qui y touchent
+      const ajouterBord = (cle, a, b, gauche, droite) => {
+        bords.set(cle, { cle, a, b, gauche, droite });
+        for (const v of [a, b]) { const kv = K(v[0], v[1]); if (!aretesDe.has(kv)) aretesDe.set(kv, []); aretesDe.get(kv).push(cle); }
+      };
+      for (let i = fx0 - 1; i <= fx0 + FW + 1; i++) for (let j = fy0 - 1; j <= fy0 + FH + 1; j++) {
+        const dessus = at(i, j), dessous = at(i, j - 1), gche = at(i - 1, j);
+        if (dessus !== dessous) ajouterBord('h' + i + ',' + j, [i, j], [i + 1, j], dessus, dessous);
+        if (gche !== dessus) ajouterBord('v' + i + ',' + j, [i, j], [i, j + 1], gche, dessus);
+      }
+      const labelsAutour = (i, j) => new Set([at(i - 1, j - 1), at(i, j - 1), at(i - 1, j), at(i, j)]);
+      const noeuds = new Set();
+      for (const [kv, cles] of aretesDe) {
+        const [i, j] = kv.split(',').map(Number);
+        if (cles.length !== 2 || labelsAutour(i, j).size >= 3) noeuds.add(kv);
+      }
+
+      // --- chaînes : suites de bords entre deux nœuds, une seule paire d'étiquettes
+      const chaines = [], chaineDe = new Map();
+      const marcher = (depart, cle0) => {
+        const verts = [depart], cles = [];
+        let cle = cle0, v = depart;
+        let gauche = null, droite = null;
+        for (let garde = 0; garde < 100000; garde++) {
+          const e = bords.get(cle);
+          const sens = e.a[0] === v[0] && e.a[1] === v[1];
+          const w = sens ? e.b : e.a;
+          if (gauche === null) { gauche = sens ? e.gauche : e.droite; droite = sens ? e.droite : e.gauche; }
+          cles.push(cle);
+          verts.push(w);
+          const kw = K(w[0], w[1]);
+          if (noeuds.has(kw)) break;
+          const suite = (aretesDe.get(kw) || []).find((c) => c !== cle && !chaineDe.has(c) && !cles.includes(c));
+          if (!suite) break;
+          cle = suite; v = w;
+        }
+        const ch = { id: chaines.length, verts, cles, s: K(verts[0][0], verts[0][1]), t: K(verts[verts.length - 1][0], verts[verts.length - 1][1]), gauche, droite };
+        chaines.push(ch);
+        for (const c of cles) chaineDe.set(c, ch.id);
+      };
+      for (const kv of noeuds) {
+        const v = kv.split(',').map(Number);
+        for (const cle of aretesDe.get(kv)) if (!chaineDe.has(cle)) marcher(v, cle);
+      }
+      for (const [cle, e] of bords) if (!chaineDe.has(cle)) { noeuds.add(K(e.a[0], e.a[1])); marcher(e.a, cle); }
+
+      // --- petites chaînes (≤ 0,5 m, dents de scie) : leurs deux bouts ne font qu'un nœud
+      const parent = new Map();
+      const racine = (x) => { while (parent.has(x) && parent.get(x) !== x) x = parent.get(x); return x; };
+      for (const ch of chaines) {
+        if (ch.s === ch.t || ch.cles.length * g > 0.4) continue;
+        const a = racine(ch.s), b = racine(ch.t);
+        if (a !== b) parent.set(a, b);
+        ch.ecrasee = true;
+      }
+      const noeudsDe = new Map();
+      for (const kv of noeuds) { const r = racine(kv); if (!noeudsDe.has(r)) noeudsDe.set(r, []); noeudsDe.get(r).push(kv); }
+      for (const ch of chaines) { ch.S = racine(ch.s); ch.T = racine(ch.t); if (ch.S === ch.T && ch.s !== ch.t) ch.ecrasee = true; }
+
+      // --- droites d'appui : intersection de deux plans, ou ligne du ressaut entre deux pans parallèles
+      const marchesObs = new Map();
+      for (const L of candidates) if (L.marche && !parallele(L.i, L.j)) marchesObs.set(Math.min(L.i, L.j) + '-' + Math.max(L.i, L.j), L);
+      const appui = (k, o) => {
+        if (k < 0 || o < 0) return null;
+        if (parallele(k, o)) return steps.get(Math.min(k, o) + '-' + Math.max(k, o)) || null;
+        const mo = marchesObs.get(Math.min(k, o) + '-' + Math.max(k, o));
+        if (mo && !candidates.some((L) => !L.marche && ((L.i === k && L.j === o) || (L.i === o && L.j === k)))) return mo;
+        const A = PL[k].a - PL[o].a, B = PL[k].b - PL[o].b, C = PL[k].c - PL[o].c, n = Math.hypot(A, B);
+        return n < 1e-9 ? null : { A: A / n, B: B / n, C: C / n };
+      };
+      const interDroites = (L1, L2) => {
+        const det = L1.A * L2.B - L2.A * L1.B;
+        if (Math.abs(det) < 0.05) return null; // presque parallèles : point mal défini
+        return [(-L1.C * L2.B + L2.C * L1.B) / det, (-L1.A * L2.C + L2.A * L1.C) / det];
+      };
+      const moindresCarres = (Ls) => {
+        let a = 0, b = 0, c = 0, d = 0, e = 0;
+        for (const L of Ls) { a += L.A * L.A; b += L.A * L.B; c += L.B * L.B; d -= L.A * L.C; e -= L.B * L.C; }
+        const det = a * c - b * b;
+        if (det < 0.05) return null;
+        return [(d * c - b * e) / det, (a * e - b * d) / det];
+      };
+      const surDroite = (p, L) => { const f = L.A * p[0] + L.B * p[1] + L.C; return [p[0] - f * L.A, p[1] - f * L.B]; };
+      const droiteSeg = (a, b) => { const A = b[1] - a[1], B = -(b[0] - a[0]), n = Math.hypot(A, B) || 1e-12; return { A: A / n, B: B / n, C: -(A * a[0] + B * a[1]) / n }; };
+
+      // --- position de chaque nœud
+      const pos = new Map();
+      for (const [r, kvs] of noeudsDe) {
+        let rx = 0, ry = 0;
+        for (const kv of kvs) { const [i, j] = kv.split(',').map(Number); rx += i * g; ry += j * g; }
+        const brut = [rx / kvs.length, ry / kvs.length];
+        const paires = new Map();
+        for (const ch of chaines) {
+          if (ch.ecrasee || (ch.S !== r && ch.T !== r)) continue;
+          paires.set(Math.min(ch.gauche, ch.droite) + '|' + Math.max(ch.gauche, ch.droite), [ch.gauche, ch.droite]);
+        }
+        const auBord = [...paires.values()].some(([g, d]) => g < 0 || d < 0);
+        const droites = [...paires.values()].map(([g, d]) => appui(g, d)).filter(Boolean);
+        const pansIci = [...new Set([...paires.values()].flat().filter((l) => l >= 0))];
+        let p = brut;
+        if (auBord) {
+          const sc = surContour(brut);
+          if (sc) {
+            const Lc = droiteSeg(sc.a, sc.b);
+            const cands = droites.map((L) => interDroites(L, Lc)).filter((x) => x && dist(x, brut) < 1.2);
+            if (cands.length) {
+              const m = [cands.reduce((t, x) => t + x[0], 0) / cands.length, cands.reduce((t, x) => t + x[1], 0) / cands.length];
+              p = surContour(m).q;
+            } else p = sc.q;
+            const c = coinProche(p, 0.35);
+            if (c) p = c;
+          }
+        } else if (droites.length >= 2) {
           let x = null;
-          if (murAvant && murApres && (murAvant.a !== murApres.a || murAvant.b !== murApres.b)) x = interLignes(ligneSeg(murAvant), ligneSeg(murApres));
-          if (proche(x, v, 1.0)) w = x;
-          else { const s = mur || projSeg(v); if (s) { const q = projSurSeg(v, s); if (proche(q, v, 1.0)) w = q; } }
+          if (pansIci.length === 3 && !pansIci.some((a, i) => pansIci.some((b, j) => i < j && parallele(a, b)))) x = interDroites(appui(pansIci[0], pansIci[1]), appui(pansIci[0], pansIci[2]));
+          if (!x || dist(x, brut) > 1.2) x = moindresCarres(droites);
+          if (x && dist(x, brut) < 1.2) p = x;
+          else { const y = surDroite(brut, droites[0]); if (dist(y, brut) < 1.2) p = y; }
+        } else if (droites.length === 1) {
+          const y = surDroite(brut, droites[0]);
+          if (dist(y, brut) < 1.2) p = y;
         }
-        if (dehors) { const c = coinProche(w, 0.35); if (c) w = c; }
-        if (!S) w = caleTriple(k, w);
-        pousser(w);
+        pos.set(r, p);
       }
-      while (pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 0.1) pts.pop();
-      // Les arêtes le long des murs suivent le contour régularisé : on y insère ses coins (décrochements)
-      for (let i = 0; i < pts.length; i++) {
-        const v = pts[i], w = pts[(i + 1) % pts.length];
-        if (!dehorsADroite(v, w)) continue;
-        const dx = w[0] - v[0], dy = w[1] - v[1], L = Math.hypot(dx, dy);
-        if (L < 1) continue;
-        const ins = [];
-        for (const c of coins) {
-          const t = ((c[0] - v[0]) * dx + (c[1] - v[1]) * dy) / (L * L);
-          if (t * L < 0.3 || (1 - t) * L < 0.3) continue;
-          const d = Math.abs(dx * (c[1] - v[1]) - dy * (c[0] - v[0])) / L;
-          if (d < 0.6) ins.push({ t, c });
-        }
-        ins.sort((p1, p2) => p1.t - p2.t);
-        const uniq = [];
-        for (const { c } of ins) if (!uniq.length || Math.hypot(c[0] - uniq[uniq.length - 1][0], c[1] - uniq[uniq.length - 1][1]) > 0.05) uniq.push([c[0], c[1]]);
-        pts.splice(i + 1, 0, ...uniq);
-        i += uniq.length;
-      }
-      if (pts.length >= 3) faces2d.push({ pan: k, pts });
-    } });
 
-    // Soudure : un coin partagé par plusieurs pans doit être UN seul point,
-    // sinon les pans et les murs laissent des fentes entre eux. Autour d'un
-    // ressaut, chaque pan garde son point : ils sont déjà calés sur sa ligne.
-    {
-      const V = [];
-      faces2d.forEach((f, fi) => f.pts.forEach((q, vi) => V.push({ fi, vi, x: q[0], y: q[1], k: f.pan })));
-      const par = V.map((_, i) => i);
-      const find = (i) => (par[i] === i ? i : (par[i] = find(par[i])));
-      const G = new Map();
-      V.forEach((v, i) => { const kk = Math.floor(v.x / 0.5) + ',' + Math.floor(v.y / 0.5); if (!G.has(kk)) G.set(kk, []); G.get(kk).push(i); });
-      V.forEach((v, i) => {
-        const gx = Math.floor(v.x / 0.5), gy = Math.floor(v.y / 0.5);
-        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-          for (const j of G.get((gx + dx) + ',' + (gy + dy)) || []) {
-            if (j <= i || V[j].k === v.k) continue; // on ne soude que des pans différents
-            if (Math.hypot(V[j].x - v.x, V[j].y - v.y) < 0.45) par[find(i)] = find(j);
+      // --- tracé de chaque chaîne (sens canonique S -> T), calculé une seule fois
+      const xy = ([i, j]) => [i * g, j * g];
+      function dp(ptsIn, tol) {
+        if (ptsIn.length < 3) return ptsIn.slice();
+        const a = ptsIn[0], b = ptsIn[ptsIn.length - 1], L = dist(a, b) || 1e-9;
+        let im = -1, dm = 0;
+        for (let i = 1; i < ptsIn.length - 1; i++) {
+          const d = Math.abs((b[0] - a[0]) * (a[1] - ptsIn[i][1]) - (a[0] - ptsIn[i][0]) * (b[1] - a[1])) / L;
+          if (d > dm) { dm = d; im = i; }
+        }
+        if (dm <= tol) return [a, b];
+        return dp(ptsIn.slice(0, im + 1), tol).slice(0, -1).concat(dp(ptsIn.slice(im), tol));
+      }
+      const traces = new Map();
+      const trace = (ch) => {
+        if (traces.has(ch.id)) return traces.get(ch.id);
+        const P0 = pos.get(ch.S), P1 = pos.get(ch.T);
+        let pts;
+        if (ch.gauche < 0 || ch.droite < 0) {
+          // le long du contour, coins compris
+          const a = surContour(P0), b = surContour(P1);
+          const echant = [0.25, 0.5, 0.75].map((f) => surContour(xy(ch.verts[Math.floor(f * (ch.verts.length - 1))])));
+          const longGrille = ch.cles.length * g;
+          if (!a || !b || a.ri !== b.ri) pts = [P0, P1];
+          else {
+            const R = anneaux[a.ri], L = R.L;
+            const av = (x) => (((x - a.s) % L) + L) % L, ar = (x) => (((a.s - x) % L) + L) % L;
+            const ferme = ch.S === ch.T;
+            // sens du parcours : celui qui passe par les mailles de la chaîne, et le plus court si les deux conviennent
+            const okAv = echant.every((e) => e && e.ri === a.ri && av(e.s) <= av(b.s) + 0.05);
+            const okAr = echant.every((e) => e && e.ri === a.ri && ar(e.s) <= ar(b.s) + 0.05);
+            let sens = okAv && !okAr ? 1 : okAr && !okAv ? -1 : (av(b.s) <= ar(b.s) ? 1 : -1);
+            if (ferme) sens = 1;
+            const longueur = ferme ? L : sens > 0 ? av(b.s) : ar(b.s);
+            if (!ferme && longueur > 1.6 * longGrille + 2) sens = -sens; // le contour ne fait pas le tour du toit pour une petite chaîne
+            const fin = ferme ? L : (sens > 0 ? av(b.s) : ar(b.s));
+            const coins = [];
+            R.r.forEach((c, i) => { const t = sens > 0 ? av(R.cum[i]) : ar(R.cum[i]); if (t > 0.03 && t < fin - 0.03) coins.push([t, c]); });
+            coins.sort((u, v) => u[0] - v[0]);
+            pts = [P0, ...coins.map((c) => c[1]), P1];
+          }
+        } else {
+          const g = ch.verts.map(xy);
+          const L = appui(ch.gauche, ch.droite);
+          let dev = 0;
+          const l = dist(P0, P1) || 1e-9;
+          for (const q of g) dev = Math.max(dev, Math.abs((P1[0] - P0[0]) * (P0[1] - q[1]) - (P0[0] - q[0]) * (P1[1] - P0[1])) / l);
+          if (ch.S !== ch.T && dev < 0.9) pts = [P0, P1];
+          else {
+            const s = dp(g, 0.35);
+            s[0] = P0; s[s.length - 1] = P1;
+            for (let i = 1; i < s.length - 1; i++) if (L) { const y = surDroite(s[i], L); if (dist(y, s[i]) < 0.5) s[i] = y; }
+            pts = s;
+          }
+        }
+        traces.set(ch.id, pts);
+        return pts;
+      };
+
+      // --- faces : chaque morceau de pan est bordé par une suite de chaînes
+      const faces2d = [];
+      pans.forEach((p, k) => {
+        const next = new Map();
+        for (const e of bords.values()) {
+          if (e.gauche === k) { const s = K(e.a[0], e.a[1]); if (!next.has(s)) next.set(s, []); next.get(s).push({ e, w: e.b }); }
+          else if (e.droite === k) { const s = K(e.b[0], e.b[1]); if (!next.has(s)) next.set(s, []); next.get(s).push({ e, w: e.a }); }
+        }
+        const vus = new Set();
+        for (const [s0, outs0] of next) {
+          for (const o0 of outs0) {
+            if (vus.has(o0.e.cle)) continue;
+            const boucle = [];
+            let cur = o0, garde = 0;
+            while (cur && !vus.has(cur.e.cle) && garde++ < 100000) {
+              vus.add(cur.e.cle);
+              boucle.push(cur.e.cle);
+              const outs = next.get(K(cur.w[0], cur.w[1])) || [];
+              cur = outs.find((o) => !vus.has(o.e.cle)) || null;
+            }
+            // aire de la boucle sur la grille (sens trigonométrique = morceau de pan)
+            let a2 = 0, v = s0.split(',').map(Number);
+            for (const cle of boucle) {
+              const e = bords.get(cle), w = e.a[0] === v[0] && e.a[1] === v[1] ? e.b : e.a;
+              a2 += v[0] * w[1] - w[0] * v[1]; v = w;
+            }
+            if ((a2 * g * g) / 2 < 0.6) continue;
+            // suite de chaînes (une boucle peut commencer au milieu d'une chaîne)
+            const seq = [];
+            for (const cle of boucle) { const id = chaineDe.get(cle); if (!seq.length || seq[seq.length - 1] !== id) seq.push(id); }
+            if (seq.length > 1 && seq[0] === seq[seq.length - 1]) seq.pop();
+            const pts = [], nds = new Set();
+            const pousser = (q, nd) => { const last = pts[pts.length - 1]; if (!last || dist(q, last) > 0.05) { pts.push(q); if (nd) nds.add(pts.length - 1); } else if (nd) nds.add(pts.length - 1); };
+            for (const id of seq) {
+              const ch = chaines[id];
+              if (ch.ecrasee) continue;
+              let t = trace(ch);
+              if (ch.droite === k && ch.gauche !== k) t = t.slice().reverse();
+              t.forEach((q, i) => pousser(q, i === 0 || i === t.length - 1));
+            }
+            while (pts.length > 2 && dist(pts[0], pts[pts.length - 1]) < 0.05) pts.pop();
+            // nettoyage : pointes et sommets alignés (sauf les nœuds, partagés avec les voisins)
+            for (let fini = false; !fini && pts.length > 3;) {
+              fini = true;
+              for (let i = 0; i < pts.length && pts.length > 3; i++) {
+                const a = pts[(i - 1 + pts.length) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
+                const ux = a[0] - b[0], uy = a[1] - b[1], vx = c[0] - b[0], vy = c[1] - b[1];
+                const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+                const pointe = lu < 0.05 || lv < 0.05 || (ux * vx + uy * vy) / (lu * lv) > Math.cos((4 * Math.PI) / 180);
+                if (pointe) { pts.splice(i, 1); fini = false; break; }
+              }
+            }
+            if (pts.length >= 3 && ringArea(pts) >= 0.5) faces2d.push({ pan: k, pts });
           }
         }
       });
-      const grappes = new Map();
-      V.forEach((v, i) => { const r = find(i); if (!grappes.has(r)) grappes.set(r, []); grappes.get(r).push(i); });
-      for (const ids of grappes.values()) {
-        if (ids.length < 2) continue;
-        const ks = [...new Set(ids.map((i) => V[i].k))];
-        if (ks.some((a, i) => ks.some((b, j) => i !== j && parallele(a, b)))) continue;
-        if (ids.some((i) => surUnStep([V[i].x, V[i].y]))) continue; // déjà calé sur la ligne du ressaut
-        let w = [ids.reduce((t, i) => t + V[i].x, 0) / ids.length, ids.reduce((t, i) => t + V[i].y, 0) / ids.length];
-        const s = projSeg(w), auBord = s && Math.hypot(s.q[0] - w[0], s.q[1] - w[1]) < 0.35;
-        if (ks.length >= 3) {
-          const x = inter3(ks[0], ks[1], ks[2]);
-          if (x && Math.hypot(x[0] - w[0], x[1] - w[1]) < 1.0) w = x;
-        } else if (ks.length === 2) {
-          const L = ligne(ks[0], ks[1]);
-          const x = auBord ? interLigneSeg(L, s) : projLigne(w, L);
-          if (x && Math.hypot(x[0] - w[0], x[1] - w[1]) < 1.0) w = x;
+
+      // --- marches : limite entre deux pans qui ne passe pas par leur intersection
+      // (ressaut entre pans parallèles, rive d'un toit au-dessus d'un toit plus bas).
+      // Là, chaque pan garde sa hauteur et un petit mur ferme l'écart.
+      const marcheEn = new Map();
+      for (const ch of chaines) {
+        if (ch.ecrasee || ch.gauche < 0 || ch.droite < 0) continue;
+        const k = ch.gauche, o = ch.droite, t = trace(ch);
+        let ecart = 0;
+        for (const q of t) ecart = Math.max(ecart, Math.abs(zOf(k, q[0], q[1]) - zOf(o, q[0], q[1])));
+        // marche reconnue : pans parallèles, ou limite observée retenue comme marche vraisemblable ;
+        // ailleurs, une limite mal placée est refermée (les pans y partagent la même hauteur)
+        ch.marche = (parallele(k, o) && ecart < 2.5) || (marchesObs.has(Math.min(k, o) + '-' + Math.max(k, o)) && ecart > 0.35 && ecart < 2.5);
+        if (!ch.marche) continue;
+        const pk = Math.min(k, o) + '-' + Math.max(k, o);
+        for (const q of t) { const c = Math.round(q[0] * 200) + ',' + Math.round(q[1] * 200); if (!marcheEn.has(c)) marcheEn.set(c, new Set()); marcheEn.get(c).add(pk); }
+      }
+
+      // --- hauteur de chaque sommet : commune à tous les pans qui s'y touchent (sauf de part et d'autre d'une marche)
+      const cleXY = (q) => Math.round(q[0] * 200) + ',' + Math.round(q[1] * 200);
+      const pansAuSommet = new Map();
+      for (const f of faces2d) for (const q of f.pts) { const c = cleXY(q); if (!pansAuSommet.has(c)) pansAuSommet.set(c, new Set()); pansAuSommet.get(c).add(f.pan); }
+      const zCache = new Map();
+      const zAu = (q, k) => {
+        const c = cleXY(q) + '#' + k;
+        if (zCache.has(c)) return zCache.get(c);
+        const ks = [...(pansAuSommet.get(cleXY(q)) || new Set([k]))];
+        if (!ks.includes(k)) ks.push(k);
+        const z = new Map(ks.map((o) => [o, zOf(o, q[0], q[1])]));
+        // groupes de pans qui se rejoignent vraiment à ce sommet
+        const grp = new Map(ks.map((o) => [o, o]));
+        const rac = (x) => { while (grp.get(x) !== x) x = grp.get(x); return x; };
+        const marches = marcheEn.get(cleXY(q));
+        for (const a of ks) for (const b of ks) {
+          if (a >= b) continue;
+          const dz = Math.abs(z.get(a) - z.get(b));
+          if (marches && marches.has(a + '-' + b) && dz > 0.05) continue;
+          if (!parallele(a, b) || dz < 0.12) grp.set(rac(a), rac(b));
         }
-        // une jonction qui arrive au mur près d'un coin du contour se termine dans ce coin
-        if (auBord) { const c = coinProche(w, 0.35); if (c) w = c; }
-        for (const i of ids) faces2d[V[i].fi].pts[V[i].vi] = w;
-      }
-    }
+        const r = rac(k), membres = ks.filter((o) => rac(o) === r);
+        const zm = membres.reduce((t, o) => t + z.get(o), 0) / membres.length;
+        zCache.set(c, zm);
+        return zm;
+      };
+      const faces = faces2d.map((f) => ({ pan: f.pan, pts: f.pts.map((q) => [q[0], q[1], zAu(q, f.pan)]) }));
 
-    const faces = [], lignes = [];
-    for (const f2 of faces2d) {
-      const k = f2.pan;
-      const pts = [];
-      for (const w of f2.pts) {
-        const last = pts[pts.length - 1];
-        if (!last || Math.hypot(w[0] - last[0], w[1] - last[1]) > 0.05) pts.push(w);
-      }
-      while (pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 0.05) pts.pop();
-      // nettoyage : doublons, pointes (aller-retour sur une même ligne) et sommets alignés
-      for (let fini = false; !fini && pts.length > 3; ) {
-        fini = true;
-        for (let i = 0; i < pts.length && pts.length > 3; i++) {
-          const a = pts[(i - 1 + pts.length) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
-          const ux = a[0] - b[0], uy = a[1] - b[1], vx = c[0] - b[0], vy = c[1] - b[1];
-          const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
-          const pointe = lu < 0.05 || lv < 0.05 || (ux * vx + uy * vy) / (lu * lv) > Math.cos((5 * Math.PI) / 180);
-          const L = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1e-9;
-          const d = Math.abs((c[0] - a[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (c[1] - a[1])) / L;
-          const entre = ((b[0] - a[0]) * (c[0] - a[0]) + (b[1] - a[1]) * (c[1] - a[1])) / (L * L);
-          if (pointe || (d < 0.05 && entre > 0 && entre < 1)) { pts.splice(i, 1); fini = false; break; }
-        }
-      }
-      if (pts.length < 3) continue;
-      const p3 = pts.map(([x, y]) => [x, y, zOf(k, x, y)]);
-      faces.push({ pan: k, pts: p3 });
-
-      for (let i = 0; i < p3.length; i++) {
-        const a = p3[i], b = p3[(i + 1) % p3.length];
-        const dx = b[0] - a[0], dy = b[1] - a[1], l2 = Math.hypot(dx, dy);
-        if (l2 < 0.3) continue;
-        // de l'autre côté de l'arête (contour trigonométrique : l'extérieur est à droite)
-        const mx = (a[0] + b[0]) / 2 + (dy / l2) * 0.35, my = (a[1] + b[1]) / 2 - (dx / l2) * 0.35;
-        // le voisin de l'arête : la face qui contient le point sondé (la grille des mailles est trop grossière près des petits pans)
-        let o = -1;
-        for (const g of faces2d) if (g.pan !== k && inRing(mx, my, g.pts)) { o = g.pan; break; }
-        if (o < 0) o = at(Math.floor(mx / cs), Math.floor(my / cs));
-        const long = Math.hypot(l2, b[2] - a[2]);
-        const horizontale = Math.abs(b[2] - a[2]) / l2 < Math.tan((8 * Math.PI) / 180);
-        let type, paire = null;
-        if (o >= 0 && o !== k && parallele(k, o)) {
-          // ressaut : on ne garde que le bord du pan le plus haut (son égout, ou sa rive)
-          const mx2 = (a[0] + b[0]) / 2, my2 = (a[1] + b[1]) / 2;
-          if (zOf(k, mx2, my2) < zOf(o, mx2, my2)) continue;
-          type = horizontale ? 'egout' : 'rive';
-          paire = Math.min(k, o) + '-' + Math.max(k, o);
-        } else if (o >= 0 && o !== k && surUnRessautDe(o, a, b)) {
-          // le petit décrochement de k le long du ressaut des autres : pas un linéaire
-          type = 'ressaut';
-        } else if (o >= 0 && o !== k) {
-          const ix = (a[0] + b[0]) / 2 - (dy / l2) * 0.5, iy = (a[1] + b[1]) / 2 + (dx / l2) * 0.5;
-          const convexe = zOf(k, ix, iy) < zOf(o, ix, iy);
-          type = convexe ? (horizontale ? 'faitage' : 'arretier') : 'noue';
-          paire = Math.min(k, o) + '-' + Math.max(k, o);
-        } else type = horizontale ? 'egout' : 'rive';
-        lignes.push({ type, a, b, long, paire, pan: k });
-      }
-    }
-
-    // Une arête intérieure est vue par ses deux pans, parfois en plusieurs tronçons :
-    // pour chaque paire de pans, on projette tous les tronçons sur leur droite
-    // commune et on garde la réunion des intervalles (ni doublon, ni trou).
-    const groupes = new Map(), aretes = [];
-    for (const l of lignes) {
-      if (!l.paire) { aretes.push(l); continue; }
-      const kk = l.paire + ':' + l.type;
-      if (!groupes.has(kk)) groupes.set(kk, []);
-      groupes.get(kk).push(l);
-    }
-    for (const arr of groupes.values()) {
-      const ref = arr.reduce((u, v) => (v.long > u.long ? v : u));
-      const o = ref.a, d = [ref.b[0] - o[0], ref.b[1] - o[1], ref.b[2] - o[2]];
-      const n2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] || 1e-12;
-      const t = (q) => ((q[0] - o[0]) * d[0] + (q[1] - o[1]) * d[1] + (q[2] - o[2]) * d[2]) / n2;
-      const iv = arr.map((l) => { const u = t(l.a), v = t(l.b); return [Math.min(u, v), Math.max(u, v)]; }).sort((x, y) => x[0] - y[0]);
-      const unis = [];
-      for (const [u, v] of iv) {
-        const last = unis[unis.length - 1];
-        if (last && u <= last[1] + 0.15 / Math.sqrt(n2)) last[1] = Math.max(last[1], v); else unis.push([u, v]);
-      }
-      const at3 = (tt) => [o[0] + tt * d[0], o[1] + tt * d[1], o[2] + tt * d[2]];
-      for (const [u, v] of unis) {
-        const a = at3(u), b = at3(v);
-        aretes.push({ type: ref.type, a, b, long: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), paire: ref.paire, pan: ref.pan });
-      }
-    }
-
-    // Une même arête peut sortir en plusieurs tronçons alignés : on les recolle
-    // (un faîtage de 12 m se lit d'un seul tenant, pas en 3 + 1,5 + 7,5).
-    let fusion = true;
-    while (fusion) {
-      fusion = false;
-      boucle: for (let i = 0; i < aretes.length; i++) for (let j = i + 1; j < aretes.length; j++) {
-        const e = aretes[i], f = aretes[j];
-        if (e.type !== f.type) continue;
-        const pairs = [[e.a, e.b, f.a, f.b], [e.a, e.b, f.b, f.a], [e.b, e.a, f.a, f.b], [e.b, e.a, f.b, f.a]];
-        for (const [p0, p1, q0, q1] of pairs) {
-          // p1 == q0 : tronçons bout à bout
-          if (Math.hypot(p1[0] - q0[0], p1[1] - q0[1], p1[2] - q0[2]) > 0.2) continue;
-          const u = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], v = [q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]];
-          const nu = Math.hypot(...u), nv = Math.hypot(...v);
-          if (!nu || !nv) continue;
-          const cos = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (nu * nv);
-          if (cos < Math.cos((8 * Math.PI) / 180)) continue;
-          aretes[i] = { type: e.type, a: p0, b: q1, long: Math.hypot(q1[0] - p0[0], q1[1] - p0[1], q1[2] - p0[2]), paire: e.paire, pan: e.pan };
-          aretes.splice(j, 1);
-          fusion = true;
-          break boucle;
+      // --- arêtes typées, lues sur les chaînes
+      const aretes = [], murs = [];
+      for (const ch of chaines) {
+        if (ch.ecrasee) continue;
+        const k = ch.gauche, o = ch.droite;
+        if (k < 0 && o < 0) continue;
+        const t = trace(ch);
+        for (let i = 0; i + 1 < t.length; i++) {
+          const p = t[i], q = t[i + 1], l2 = dist(p, q);
+          if (l2 < 0.05) continue;
+          if (k < 0 || o < 0) {
+            const pan = k >= 0 ? k : o;
+            const a = [p[0], p[1], zAu(p, pan)], b = [q[0], q[1], zAu(q, pan)];
+            const horiz = Math.abs(b[2] - a[2]) / l2 < Math.tan((8 * Math.PI) / 180);
+            aretes.push({ type: horiz ? 'egout' : 'rive', a, b, long: Math.hypot(l2, b[2] - a[2]), paire: null, pan });
+          } else if (ch.marche) {
+            const m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], haut = zOf(k, m[0], m[1]) >= zOf(o, m[0], m[1]) ? k : o, bas = haut === k ? o : k;
+            const zh = [zAu(p, haut), zAu(q, haut)], zb = [zAu(p, bas), zAu(q, bas)];
+            if (Math.max(zh[0] - zb[0], zh[1] - zb[1]) > 0.05 && Math.max(zh[0] - zb[0], zh[1] - zb[1]) < 2.5) murs.push({ pans: [haut, bas], pts: [[p[0], p[1], zh[0]], [q[0], q[1], zh[1]], [q[0], q[1], zb[1]], [p[0], p[1], zb[0]]] });
+            const a = [p[0], p[1], zAu(p, haut)], b = [q[0], q[1], zAu(q, haut)];
+            const horiz = Math.abs(b[2] - a[2]) / l2 < Math.tan((8 * Math.PI) / 180);
+            aretes.push({ type: horiz ? 'egout' : 'rive', a, b, long: Math.hypot(l2, b[2] - a[2]), paire: Math.min(k, o) + '-' + Math.max(k, o), pan: haut });
+          } else {
+            const a = [p[0], p[1], zAu(p, k)], b = [q[0], q[1], zAu(q, k)];
+            const dx = q[0] - p[0], dy = q[1] - p[1];
+            // côté du pan de gauche : sous la ligne si l'arête est saillante (faîtage, arêtier), au-dessus si rentrante (noue)
+            const ix = (p[0] + q[0]) / 2 - (dy / l2) * 0.5, iy = (p[1] + q[1]) / 2 + (dx / l2) * 0.5;
+            const saillante = zOf(k, ix, iy) < zOf(o, ix, iy);
+            const horiz = Math.abs(b[2] - a[2]) / l2 < Math.tan((8 * Math.PI) / 180);
+            aretes.push({ type: saillante ? (horiz ? 'faitage' : 'arretier') : 'noue', a, b, long: Math.hypot(l2, b[2] - a[2]), paire: Math.min(k, o) + '-' + Math.max(k, o), pan: k });
+          }
         }
       }
-    }
+      // tronçons alignés bout à bout : une seule arête
+      for (let fusion = true; fusion;) {
+        fusion = false;
+        boucle: for (let i = 0; i < aretes.length; i++) for (let j = i + 1; j < aretes.length; j++) {
+          const e = aretes[i], f = aretes[j];
+          if (e.type !== f.type || e.paire !== f.paire || (e.paire === null && e.pan !== f.pan)) continue;
+          for (const [p0, p1, q0, q1] of [[e.a, e.b, f.a, f.b], [e.a, e.b, f.b, f.a], [e.b, e.a, f.a, f.b], [e.b, e.a, f.b, f.a]]) {
+            if (Math.hypot(p1[0] - q0[0], p1[1] - q0[1], p1[2] - q0[2]) > 0.05) continue;
+            const u = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], v = [q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]];
+            const nu = Math.hypot(...u), nv = Math.hypot(...v);
+            if (!nu || !nv || (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (nu * nv) < Math.cos((6 * Math.PI) / 180)) continue;
+            aretes[i] = { type: e.type, a: p0, b: q1, long: Math.hypot(q1[0] - p0[0], q1[1] - p0[1], q1[2] - p0[2]), paire: e.paire, pan: e.pan };
+            aretes.splice(j, 1);
+            fusion = true;
+            break boucle;
+          }
+        }
+      }
 
-    const lineaires = { faitage: 0, arretier: 0, noue: 0, egout: 0, rive: 0 };
-    for (const e of aretes) if (e.type in lineaires) lineaires[e.type] += e.long;
-    const aireFaces = faces.reduce((s, f) => s + ringArea(f.pts.map((q) => [q[0], q[1]])), 0);
-    return { faces, aretes, lineaires, couverture: aireFaces / Math.max(emprise, 1), contour: polys, axe, _steps: steps };
+      const lineaires = { faitage: 0, arretier: 0, noue: 0, egout: 0, rive: 0 };
+      for (const e of aretes) if (e.type in lineaires) lineaires[e.type] += e.long;
+      const aireFaces = faces.reduce((s, f) => s + ringArea(f.pts.map((q) => [q[0], q[1]])), 0);
+      return { faces, murs, aretes, lineaires, couverture: aireFaces / Math.max(emprise, 1), contour: polys, axe, _steps: steps };
     };
 
     let M = construire();
