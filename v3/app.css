@@ -145,6 +145,28 @@ a { color: inherit; }
 .sheet[data-state="peek"] { height: 132px; }
 .sheet[data-state="half"] { height: 52%; }
 .sheet[data-state="full"] { height: calc(100% - 70px); }
+/* fiche sur téléphone : résumé en bas de la carte, détail en plein écran */
+.sheet[data-state="resume"] { height: auto; }
+.sheet[data-state="resume"] .sheet-body { overflow: hidden; }
+.resume { display: flex; align-items: flex-end; gap: 12px; margin-top: 10px; }
+.resume-chiffre { display: flex; align-items: baseline; gap: 5px; }
+.resume-chiffre .num { font-size: 46px; line-height: .95; }
+.resume-chiffre span:last-child { font: 700 21px/1 var(--f-cond); }
+.resume p { margin: 4px 0 0; color: var(--muted); font-size: 14.5px; font-weight: 600; }
+.resume p b { color: var(--warn); }
+.resume-btns { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin: 14px 0 4px; }
+.resume-btns .btn-primary .ic { margin: 0 -4px 0 2px; }
+.rot-haut { transform: rotate(-90deg); }
+.rot-bas { transform: rotate(90deg); }
+.approx { color: var(--warn); }
+.reduire { display: none; flex: 0 0 auto; align-items: center; gap: 4px; height: 40px; margin: -2px 2px 0 0; padding: 0 12px 0 10px; border: 0; border-radius: 20px; background: var(--sunk); color: var(--ink); font: 700 14.5px/1 var(--f-body); }
+.sheet[data-state="full"] .reduire { display: inline-flex; }
+@media (max-width: 899px) {
+  .sheet:not([data-state="full"]) .detail { display: none; }
+  .sheet[data-state="full"] .resume, .sheet[data-state="full"] .resume-btns { display: none; }
+  .sheet[data-state="full"] { height: calc(100% - 12px); max-height: calc(100% - 12px); }
+}
+@media (min-width: 900px) { .resume, .resume-btns, .reduire, .sheet[data-state="full"] .reduire { display: none; } }
 .sheet-grip { flex: 0 0 auto; height: 26px; border: 0; background: transparent; display: grid; place-items: center; touch-action: none; }
 .sheet-grip i { width: 44px; height: 5px; border-radius: 3px; background: var(--line-2); }
 .sheet-body { flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 16px calc(16px + var(--safe-b)); touch-action: pan-y; overscroll-behavior: contain; }
