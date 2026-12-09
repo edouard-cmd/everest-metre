@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14181B">
+<meta name="description" content="Everest : métré de toiture à distance pour les devis, et posts de chantier en photo et à la voix.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Everest">
+<title>Everest — Métré & réseaux</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon-192.png">
+<link rel="apple-touch-icon" href="assets/icon-192.png">
+<link rel="stylesheet" href="assets/leaflet.css">
+<link rel="stylesheet" href="app.css?v=1">
+</head>
+<body>
+<div id="app" class="app">
+  <header class="topbar">
+    <a class="brand" href="#/" aria-label="Everest, accueil">
+      <span class="brand-logo"><img src="assets/logo-everest.png" alt="Everest Charpente Couverture"></span>
+      <span class="brand-name">Everest</span>
+    </a>
+    <span class="topbar-title" id="topTitle">Métré</span>
+    <span class="topbar-status" id="topStatus"></span>
+  </header>
+
+  <nav class="tabs" aria-label="Sections">
+    <a href="#/devis" data-tab="devis"><svg class="ic"><use href="#i-roof"/></svg><span>Devis</span></a>
+    <a href="#/chantier" data-tab="chantier"><svg class="ic"><use href="#i-camera"/></svg><span>Chantier</span></a>
+    <a href="#/reseaux" data-tab="reseaux"><svg class="ic"><use href="#i-calendar"/></svg><span>Réseaux</span><i class="dot" id="dotReseaux" hidden></i></a>
+    <a href="#/reglages" data-tab="reglages"><svg class="ic"><use href="#i-settings"/></svg><span>Réglages</span></a>
+  </nav>
+
+  <main class="views">
+    <section class="view view-metre" id="view-devis" data-view="devis">
+      <div class="map" id="map"></div>
+      <div class="map-search">
+        <form class="search" id="searchForm" autocomplete="off" role="search">
+          <svg class="ic"><use href="#i-search"/></svg>
+          <input id="q" type="search" inputmode="search" placeholder="Adresse du chantier" aria-label="Adresse du chantier" aria-autocomplete="list" aria-controls="sugg" enterkeyhint="search">
+          <button type="button" class="icon-btn" id="qClear" aria-label="Effacer" hidden><svg class="ic"><use href="#i-x"/></svg></button>
+        </form>
+        <ul class="sugg" id="sugg" role="listbox" hidden></ul>
+      </div>
+      <div class="map-tools">
+        <button class="fab-sm" id="btnLocate" aria-label="Ma position"><svg class="ic"><use href="#i-locate"/></svg></button>
+        <button class="fab-sm" id="btnRuler" aria-label="Règle de mesure" aria-pressed="false"><svg class="ic"><use href="#i-ruler"/></svg></button>
+        <button class="fab-sm only-wide" id="btnZoomIn" aria-label="Zoomer"><svg class="ic"><use href="#i-plus"/></svg></button>
+        <button class="fab-sm only-wide" id="btnZoomOut" aria-label="Dézoomer"><svg class="ic"><use href="#i-minus"/></svg></button>
+      </div>
+      <div class="ruler-chip" id="rulerChip" hidden>
+        <span><b id="rulerLen">0,00 m</b> <small id="rulerHint">Touche la photo pour poser des points</small></span>
+        <button class="chip-btn" id="rulerUndo">Annuler</button>
+        <button class="chip-btn" id="rulerClose">Fermer</button>
+      </div>
+      <aside class="sheet" id="sheet" data-state="peek" aria-label="Relevé">
+        <button class="sheet-grip" id="sheetGrip" aria-label="Agrandir ou réduire le panneau"><i></i></button>
+        <div class="sheet-body" id="sheetBody"></div>
+      </aside>
+    </section>
+
+    <section class="view view-page view-terrain" id="view-chantier" data-view="chantier" hidden></section>
+    <section class="view view-page" id="view-chantiers" data-view="chantiers" hidden></section>
+    <section class="view view-page view-reseaux" id="view-reseaux" data-view="reseaux" hidden></section>
+    <section class="view view-page" id="view-reglages" data-view="reglages" hidden></section>
+  </main>
+
+  <div class="modal" id="modal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle" id="modalCard"></div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-roof" viewBox="0 0 24 24"><path d="M3 11 12 4l9 7"/><path d="M5 10v9h14v-9"/><path d="M9.5 19v-5h5v5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></symbol>
+    <symbol id="i-ruler" viewBox="0 0 24 24"><path d="M3.5 15.5 15.5 3.5l5 5-12 12z"/><path d="m7 12 2 2M10 9l2 2M13 6l2 2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v6.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V12"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.5 13.8 9 19.5 10.8 13.8 12.6 12 18.3 10.2 12.6 4.5 10.8 10.2 9z"/><path d="M18.5 3v3M17 4.5h3"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m4 18 5-5 4 4 2.5-2.5L20 19"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 4l-5 16-3.5-6.5z"/><path d="M11.5 13.5 20 4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 17h6M10 20.5h4"/><path d="M8.5 14a6 6 0 1 1 7 0c-.7.6-1 1.3-1 2.2v.8h-5v-.8c0-.9-.3-1.6-1-2.2z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7"/></symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9.5 5 7 7-7 7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.5 3.5h3l1.5 4-2 1.5a11 11 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2 2A16.5 16.5 0 0 1 4.5 5.5a2 2 0 0 1 2-2z"/></symbol>
+    <symbol id="i-fb" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M13.5 21v-7.5h2.6l.4-3h-3V8.6c0-.9.3-1.5 1.5-1.5h1.6V4.4c-.3 0-1.2-.1-2.3-.1-2.3 0-3.8 1.4-3.8 3.9v2.3H8v3h2.5V21z"/></symbol>
+    <symbol id="i-ig" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4.5"/><circle cx="12" cy="12" r="3.8"/><circle cx="16.8" cy="7.2" r="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-google" viewBox="0 0 24 24"><path d="M20 12.2c0-.6-.1-1.1-.2-1.7H12v3.3h4.5a3.9 3.9 0 0 1-1.7 2.5v2h2.7c1.6-1.5 2.5-3.6 2.5-6.1z" fill="#4285F4" stroke="none"/><path d="M12 20.5c2.3 0 4.2-.8 5.5-2.1l-2.7-2a5 5 0 0 1-7.5-2.7H4.5v2.1A8.5 8.5 0 0 0 12 20.5z" fill="#34A853" stroke="none"/><path d="M7.3 13.7a5 5 0 0 1 0-3.4V8.2H4.5a8.5 8.5 0 0 0 0 7.6z" fill="#FBBC05" stroke="none"/><path d="M12 6.9c1.3 0 2.4.4 3.3 1.3l2.4-2.4A8.5 8.5 0 0 0 4.5 8.2l2.8 2.1A5 5 0 0 1 12 6.9z" fill="#EA4335" stroke="none"/></symbol>
+  </defs>
+</svg>
+
+<!-- Moteurs : EM avant Leaflet (l'appli gère elle-même la carte), EV3 et le chargeur LiDAR -->
+<script src="assets/em.js?v=20261209"></script>
+<script src="assets/leaflet.js"></script>
+<script src="assets/ev3.js?v=20261209"></script>
+<script src="assets/evm.js?v=20261209"></script>
+<script src="js/store.js?v=1"></script>
+<script src="js/ui.js?v=1"></script>
+<script src="js/social.js?v=1"></script>
+<script src="js/metre.js?v=1"></script>
+<script src="js/terrain.js?v=1"></script>
+<script src="js/chantiers.js?v=1"></script>
+<script src="js/reseaux.js?v=1"></script>
+<script src="js/reglages.js?v=1"></script>
+<script src="js/main.js?v=1"></script>
+</body>
+</html>
