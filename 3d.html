@@ -503,7 +503,9 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
   // ------------------------------------------------------------------------
   const DEFAULTS = {
     seuil: 0.15,          // m : tolérance point/plan (précision altimétrique LiDAR HD ~10 cm)
-    penteMax: 70,         // ° : au-delà, c'est un mur, pas un pan
+    penteMax: 62,         // ° : au-delà, c'est un mur (ou la joue d'un décroché), pas un pan
+    largeurMinRaide: 1.0, // m : un plan raide (> 40°) plus étroit que ça dans le sens de la pente est un mur ou un bord
+    debordMax: 1.5,       // m : bord du toit cherché jusqu'à 1,5 m au-delà de l'emprise (débord + imprécision BD TOPO)
     iterations: 400,
     rayonTirage: 2.5,     // m : tirage des triplets dans un voisinage local
     celluleConnexe: 0.8,  // m : connexité d'un pan
@@ -629,6 +631,22 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
       }
     }
 
+    // Murs et joues de décroché : entre deux niveaux de toit, le LiDAR accroche
+    // quelques points sur la paroi verticale, étalés par le bruit en une bande
+    // très raide. Comptée comme un pan, cette bande pèse lourd (1/cos 70° ≈ 3).
+    // Un vrai pan raide s'étend sur plus d'un mètre dans le sens de sa pente.
+    for (let k = planes.length - 1; k >= 0; k--) {
+      const [nx, ny, nz] = planes[k].plane.n;
+      const pente = (Math.acos(Math.min(1, nz)) * 180) / Math.PI;
+      let mur = pente > o.penteMax;
+      if (!mur && pente > 40) {
+        const h = Math.hypot(nx, ny) || 1;
+        const s = planes[k].idx.map((i) => (P.x[i] * nx + P.y[i] * ny) / h);
+        mur = quantile(s, 0.95) - quantile(s, 0.05) < o.largeurMinRaide;
+      }
+      if (mur) planes.splice(k, 1);
+    }
+
     // Étiquette de pan par point. Le RANSAC donne les points d'une arête au
     // premier pan extrait ; on réattribue chaque point au pan le plus proche
     // parmi ceux présents à moins de 1,5 m, puis on réajuste les plans.
@@ -655,11 +673,24 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
     const GA = makeGrid(P, assigned, 1.0);
 
     // Partition de l'emprise : chaque maille prend le pan du point le plus proche.
+    // Une maille sans point de pan à proximité reste du toit (ardoise sombre que
+    // le laser lit mal, arbre en surplomb, cheminée) : elle prend le pan de ses
+    // voisines. Seule exception : là où le laser voit le sol et rien au-dessus,
+    // l'emprise BD TOPO déborde du bâtiment réel, et la maille ne compte pas.
     const cs = o.celluleMetre;
     const cells = planes.map(() => []);
     const nCellsPan = new Array(planes.length).fill(0);
-    let nCellsVides = 0, nCellsTotal = 0;
-    const videsXY = [];
+    let nCellsTotal = 0;
+    const videsXY = [], dehorsXY = [];
+    const bas = [], hauts = [];
+    for (let i = 0; i < P.count; i++) {
+      if (P.x[i] < bb.minX - 1 || P.x[i] > bb.maxX + 1 || P.y[i] < bb.minY - 1 || P.y[i] > bb.maxY + 1) continue;
+      if (P.z[i] < zSol + 1.5) bas.push(i); else hauts.push(i);
+    }
+    const GB = makeGrid(P, bas, 1.0), GH = makeGrid(P, hauts, 1.0);
+    const labG = new Map();
+    const KG = (gx, gy) => gx + ',' + gy;
+    let vides = [];
     for (let gx = Math.floor(bb.minX / cs); gx * cs <= bb.maxX; gx++) {
       for (let gy = Math.floor(bb.minY / cs); gy * cs <= bb.maxY; gy++) {
         const x = (gx + 0.5) * cs, y = (gy + 0.5) * cs;
@@ -671,11 +702,29 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
           const d = (P.x[i] - x) ** 2 + (P.y[i] - y) ** 2;
           if (d < bd) { bd = d; bi = i; }
         }
-        if (bi < 0) { nCellsVides++; videsXY.push([x, y]); continue; }
-        const k = label[bi];
-        nCellsPan[k]++;
-        cells[k].push([x, y]);
+        if (bi >= 0 && bd <= 0.25) { labG.set(KG(gx, gy), label[bi]); continue; }
+        if (neighbours(GB, P, x, y, 0.35, null).length >= 2 && !neighbours(GH, P, x, y, 0.6, null).length) { dehorsXY.push([x, y]); continue; }
+        if (bi >= 0) { labG.set(KG(gx, gy), label[bi]); continue; }
+        vides.push([gx, gy]);
       }
+    }
+    const nCellsVides = vides.length;
+    for (const [gx, gy] of vides) videsXY.push([(gx + 0.5) * cs, (gy + 0.5) * cs]);
+    for (let pass = 0; pass < 400 && vides.length; pass++) {
+      const reste = [], ajouts = [];
+      for (const [gx, gy] of vides) {
+        let v;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { v = labG.get(KG(gx + dx, gy + dy)); if (v !== undefined) break; }
+        if (v !== undefined) ajouts.push([gx, gy, v]); else reste.push([gx, gy]);
+      }
+      if (!ajouts.length) break;
+      for (const [gx, gy, v] of ajouts) labG.set(KG(gx, gy), v);
+      vides = reste;
+    }
+    for (const [kk, k] of labG) {
+      const [gx, gy] = kk.split(',').map(Number);
+      nCellsPan[k]++;
+      cells[k].push([(gx + 0.5) * cs, (gy + 0.5) * cs]);
     }
     // Les mailles recouvrent l'emprise au pas `cs` ; on recale sur l'aire exacte.
     const aireMaille = nCellsTotal ? emprise / nCellsTotal : cs * cs;
@@ -686,8 +735,14 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
       let az = (Math.atan2(nx, ny) * 180) / Math.PI;
       if (az < 0) az += 360;
       const sol = nCellsPan[k] * aireMaille;
+      // rampant : longueur du pan dans le sens de la pente (mailles extrêmes)
+      let rampant = 0;
+      if (cells[k].length > 2 && Math.hypot(nx, ny) > 0.02) {
+        const h = Math.hypot(nx, ny), sp = cells[k].map(([x, y]) => (x * nx + y * ny) / h);
+        rampant = (quantile(sp, 0.98) - quantile(sp, 0.02) + cs) / nz;
+      }
       return {
-        plane: p.plane,
+        plane: p.plane, rampant,
         pente, pentePct: Math.tan((pente * Math.PI) / 180) * 100,
         azimut: az,
         surfaceSol: sol,
@@ -707,6 +762,10 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
     // Hauteurs sur les points posés sur un pan : un point de mur ou d'annexe basse ne fixe pas l'égout.
     const zRoof = (assigned.length ? assigned : roof).map((i) => P.z[i]);
     const surfSolPans = pansTries.reduce((s, p) => s + p.surfaceSol, 0);
+    const surfaceReelle = pansTries.reduce((s, p) => s + p.surfaceReelle, 0);
+    const panAt = (x, y) => { const v = labG.get(KG(Math.floor(x / cs), Math.floor(y / cs))); return v === undefined ? -1 : remap[v]; };
+    let debord = null;
+    try { debord = pansTries.length ? mesurerDebord(P, polys, panAt, pansTries, zSol, o) : null; } catch (e) { debord = null; }
     return {
       emprise,
       zSol,
@@ -714,8 +773,13 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
       faitage: quantile(zRoof, 0.99) - zSol,
       pans: pansTries,
       surfaceSolPans: surfSolPans,
-      surfaceReelle: pansTries.reduce((s, p) => s + p.surfaceReelle, 0),
+      surfaceReelle,
+      // Surface de couverture : pans dans l'emprise + débords de toit lus dans le LiDAR
+      debord,
+      surfaceToiture: surfaceReelle + (debord ? debord.surfaceReelle : 0),
       surfaceSansPan: nCellsVides * aireMaille,
+      surfaceHorsBatiment: dehorsXY.length * aireMaille,
+      dehorsXY,
       videsXY,
       pointsToit: roof.length,
       pointsExpliques: assigned.length,
@@ -724,6 +788,159 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
       roofIdx: roof,
       source,
       maille: cs,
+    };
+  }
+
+  /**
+   * Débords de toit mesurés dans le LiDAR, mur par mur.
+   *
+   * Le toit dépasse des murs (débord d'égout, débord de rive). Le relevé le
+   * voit : les points du pan continuent au-delà du contour, dans le même plan.
+   * Pour chaque côté du contour (redressé), on compte, tranche de 10 cm par
+   * tranche de 10 cm vers l'extérieur, les points « bâtiment » posés sur le
+   * plan du pan voisin (à 20 cm près). Le bord du toit est là où la densité
+   * tombe sous la moitié de celle mesurée à l'intérieur. Un côté mitoyen
+   * (un autre bâtiment le touche) n'a pas de débord. Un côté trop peu lu
+   * prend la médiane des côtés mesurés.
+   */
+  // Contour du toit mesuré : chaque côté du contour poussé de son débord ;
+  // les sommets se refont à l'intersection des côtés décalés.
+  function contourDecale(reg, cotes) {
+    try {
+      return reg.map((rings, ri) => {
+        const cs = cotes.filter((c) => c.ri === ri);
+        if (cs.length < 3) return rings;
+        const V = [];
+        for (let i = 0; i < cs.length; i++) {
+          const p = cs[(i - 1 + cs.length) % cs.length], c = cs[i];
+          const dp = p.d || 0, dc = c.d || 0;
+          const P0 = [p.a[0] + p.nx * dp, p.a[1] + p.ny * dp], u = [p.b[0] - p.a[0], p.b[1] - p.a[1]];
+          const Q0 = [c.a[0] + c.nx * dc, c.a[1] + c.ny * dc], v = [c.b[0] - c.a[0], c.b[1] - c.a[1]];
+          const det = u[0] * v[1] - u[1] * v[0];
+          if (Math.abs(det) < 1e-9) { V.push(Q0); continue; }
+          const t = ((Q0[0] - P0[0]) * v[1] - (Q0[1] - P0[1]) * v[0]) / det;
+          V.push([P0[0] + t * u[0], P0[1] + t * u[1]]);
+        }
+        V.push([V[0][0], V[0][1]]);
+        const a0 = ringArea(rings[0]), a1 = ringArea(V);
+        if (!(a1 >= a0 * 0.98 && a1 <= a0 * 2.2)) return rings;
+        return [V];
+      });
+    } catch (e) { return reg; }
+  }
+
+  function mesurerDebord(P, polys, panAt, pans, zSol, o) {
+    const voisins = (o.voisins || []).map((g) => (Array.isArray(g) ? g : toPolygons(g)));
+    const segs0 = [];
+    for (const rings of polys) { const r = rings[0]; for (let i = 1; i < r.length; i++) segs0.push([r[i - 1], r[i]]); }
+    const axe = axeBatiment(segs0);
+    const reg = regulariserContour(polys, axe);
+    const bb = polygonsBounds(reg);
+    const dmax = o.debordMax;
+    const cand = [];
+    for (let i = 0; i < P.count; i++) {
+      if (P.cls[i] !== 6 || P.z[i] < zSol + 1.5) continue;
+      if (P.x[i] < bb.minX - dmax - 0.5 || P.x[i] > bb.maxX + dmax + 0.5 || P.y[i] < bb.minY - dmax - 0.5 || P.y[i] > bb.maxY + dmax + 0.5) continue;
+      cand.push(i);
+    }
+    const G = makeGrid(P, cand, 1.0);
+    const cos = pans.map((p) => p.plane.n[2]);
+    const cotes = [];
+    for (let ri = 0; ri < reg.length; ri++) {
+      const rings = reg[ri];
+      const r = rings[0];
+      let a2 = 0;
+      for (let i = 0; i + 1 < r.length; i++) a2 += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1];
+      const sens = a2 > 0 ? 1 : -1;
+      for (let i = 0; i + 1 < r.length; i++) {
+        const A = r[i], B = r[i + 1], dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy);
+        if (L < 0.05) continue;
+        const ux = dx / L, uy = dy / L, nx = sens * uy, ny = -sens * ux; // normale extérieure
+        // pans le long du côté, échantillonnés tous les 50 cm, à 30 cm à l'intérieur
+        const ns = Math.max(1, Math.round(L / 0.5)), ech = [];
+        for (let s = 0; s < ns; s++) {
+          const t = (s + 0.5) / ns;
+          ech.push(panAt(A[0] + dx * t - nx * 0.3, A[1] + dy * t - ny * 0.3));
+        }
+        const okP = ech.filter((k) => k >= 0);
+        const facteur = okP.length ? okP.reduce((s, k) => s + 1 / Math.max(0.2, cos[k]), 0) / okP.length : 1;
+        let nMit = 0;
+        for (const t of [0.2, 0.5, 0.8]) {
+          const x = A[0] + dx * t + nx * 0.4, y = A[1] + dy * t + ny * 0.4;
+          if (voisins.some((vp) => inPolygons(x, y, vp))) nMit++;
+        }
+        const c = { ri, a: A, b: B, L, nx, ny, sens, facteur, mitoyen: nMit >= 2, d: null, mesure: false };
+        cotes.push(c);
+        if (c.mitoyen) { c.d = 0; c.mesure = true; continue; }
+        if (L < 1.2 || !okP.length) continue;
+        const nb = Math.round((dmax + 1.9) / 0.1), bins = new Array(nb).fill(0); // s de -1,5 à dmax+0,4
+        const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+        for (const k of neighbours(G, P, mx, my, L / 2 + dmax + 1, null)) {
+          const qx = P.x[k] - A[0], qy = P.y[k] - A[1];
+          const t = qx * ux + qy * uy;
+          if (t < 0.3 || t > L - 0.3) continue;
+          const s = qx * nx + qy * ny;
+          if (s < -1.5 || s >= dmax + 0.4) continue;
+          const pan = ech[Math.min(ns - 1, Math.floor((t / L) * ns))];
+          if (pan < 0) continue;
+          if (distToPlane(pans[pan].plane, P.x[k], P.y[k], P.z[k]) > 0.2) continue;
+          bins[Math.floor((s + 1.5) / 0.1)]++;
+        }
+        const inner = bins.slice(0, 13).reduce((s, v) => s + v, 0) / 13; // de -1,5 à -0,2, par tranche de 10 cm
+        if (inner < 0.5) continue; // trop peu de points pour lire le bord
+        // Le pan continue au-delà de la fenêtre : ce n'est pas un débord mais un
+        // toit voisin dans le même plan (mitoyen mal saisi) ou un auvent accolé.
+        const fin = bins.slice(nb - 4).reduce((s, v) => s + v, 0) / 4;
+        if (fin >= 0.5 * inner) { c.d = 0; c.mesure = true; c.continu = true; continue; }
+        // Bord du toit par intégration : les points au-delà de -0,2 m, divisés par
+        // la densité intérieure, donnent la largeur de toit restante. Pas de seuil
+        // à franchir : robuste aux trous d'un relevé clairsemé (ardoise sombre).
+        // On n'intègre que la partie continue du pan : l'intégration s'arrête au
+        // premier trou de 20 cm (deux tranches sous 30 % de la densité intérieure).
+        // Une haie, un auvent ou un toit voisin plus loin ne s'ajoutent pas.
+        let n = 0;
+        for (let b = 13; b < nb; b++) {
+          if (bins[b] < 0.3 * inner && (b + 1 >= nb || bins[b + 1] < 0.3 * inner)) break;
+          n += bins[b];
+        }
+        c.d = Math.max(0, Math.min(dmax, -0.2 + (n / inner) * 0.1));
+        c.mesure = true;
+      }
+    }
+    const mes = cotes.filter((c) => c.mesure && !c.mitoyen && c.L >= 1.2).map((c) => c.d);
+    const med = mes.length >= 2 ? median(mes) : null;
+    for (const c of cotes) if (c.d === null && med !== null) c.d = med;
+    let sol = 0, reel = 0, lp = 0, ld = 0, lmes = 0, ltot = 0, kDebord = 0, kCoin = 0;
+    for (let i = 0; i < cotes.length; i++) {
+      const c = cotes[i];
+      ltot += c.L;
+      if (c.mesure) lmes += c.L;
+      // pour un débord imposé d (m) : surface = kDebord·d + kCoin·d²
+      if (!c.mitoyen) {
+        kDebord += c.L * c.facteur;
+        const n2 = cotes.find((q) => q !== c && !q.mitoyen && Math.abs(q.a[0] - c.b[0]) < 1e-6 && Math.abs(q.a[1] - c.b[1]) < 1e-6);
+        if (n2) {
+          const cr = (c.b[0] - c.a[0]) * (n2.b[1] - n2.a[1]) - (c.b[1] - c.a[1]) * (n2.b[0] - n2.a[0]);
+          if (Math.sign(cr) === c.sens) kCoin += (c.facteur + n2.facteur) / 2;
+        }
+      }
+      if (c.d === null) continue;
+      sol += c.d * c.L; reel += c.d * c.L * c.facteur;
+      if (!c.mitoyen) { lp += c.L; ld += c.d * c.L; }
+      // coin saillant : le carré entre deux débords voisins
+      const n = cotes.find((q) => q !== c && Math.abs(q.a[0] - c.b[0]) < 1e-6 && Math.abs(q.a[1] - c.b[1]) < 1e-6);
+      if (n && n.d !== null && c.d > 0 && n.d > 0) {
+        const cross = (c.b[0] - c.a[0]) * (n.b[1] - n.a[1]) - (c.b[1] - c.a[1]) * (n.b[0] - n.a[0]);
+        if (Math.sign(cross) === c.sens) { sol += c.d * n.d; reel += c.d * n.d * (c.facteur + n.facteur) / 2; }
+      }
+    }
+    return {
+      cotes: cotes.map((c) => ({ a: c.a, b: c.b, L: c.L, d: c.d, n: [c.nx, c.ny], mesure: c.mesure, mitoyen: c.mitoyen, continu: !!c.continu })),
+      surfaceSol: sol, surfaceReelle: reel, kDebord, kCoin,
+      moyen: lp ? ld / lp : null,
+      partMesuree: ltot ? lmes / ltot : 0,
+      contour: reg,
+      contourMesure: contourDecale(reg, cotes),
     };
   }
 
@@ -1016,6 +1233,7 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
         if (at(i - 1, j) !== k) add([i, j + 1], [i, j]);
       }
       let best = [];
+      const tous = [];
       const vus = new Set();
       for (const s0 of next.keys()) {
         if (vus.has(s0)) continue;
@@ -1032,8 +1250,16 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
           if (s === s0) break;
         }
         if (loop.length > best.length) best = loop;
+        tous.push(loop);
       }
-      return best.map(([i, j]) => [i * cs, j * cs]);
+      // Toutes les boucles extérieures (sens trigonométrique) : un pan coupé en
+      // deux morceaux par un autre pan (lucarne, appentis) garde ses deux morceaux.
+      const ext = tous.filter((l) => {
+        let a2 = 0;
+        for (let q = 0; q < l.length; q++) { const u = l[q], v = l[(q + 1) % l.length]; a2 += u[0] * v[1] - v[0] * u[1]; }
+        return a2 * cs * cs / 2 >= 0.75;
+      }).map((l) => l.map(([i, j]) => [i * cs, j * cs]));
+      return ext.length ? ext : [best.map(([i, j]) => [i * cs, j * cs])];
     }
 
     function dp(pts, tol) {
@@ -1188,9 +1414,8 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
     };
 
     const faces2d = [];
-    pans.forEach((p, k) => {
-      const brut = contour(k);
-      if (brut.length < 4) return;
+    pans.forEach((p, k) => { for (const brut of contour(k)) {
+      if (brut.length < 4) continue;
       const simp = simplifier(brut, 0.45);
       // Là où l'arête de k longe le ressaut de deux autres pans, la simplification
       // a effacé le décrochement : on remet un sommet au croisement avec le ressaut.
@@ -1292,7 +1517,7 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
         i += uniq.length;
       }
       if (pts.length >= 3) faces2d.push({ pan: k, pts });
-    });
+    } });
 
     // Soudure : un coin partagé par plusieurs pans doit être UN seul point,
     // sinon les pans et les murs laissent des fentes entre eux. Autour d'un
@@ -1560,7 +1785,6 @@ h2 { margin: 0; font: 600 20px var(--font-display); letter-spacing: .01em; }
     fitPlane, planeZ, analyseRoof, recalerEmprise, panOutline, modeleToit, regulariserContour, axeBatiment, cardinal, median, quantile, DEFAULTS,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
-
 </script>
 </head>
 <body>
@@ -2168,12 +2392,18 @@ async function selectBuilding(bat, adresse, force = false) {
     const rec = EV3.recalerEmprise(S.load.P, bat.geom);
     S.shift = [rec.dx, rec.dy];
     S.polys = EV3.toPolygons(rec.geom);
-    S.res = EV3.analyseRoof(S.load.P, rec.geom);
-    if (!S.res.pans.length) throw new UserError("Aucun pan exploitable sur ce bâtiment (toit trop petit, masqué par la végétation, ou non classé par l'IGN).");
+    // Les autres bâtiments BD TOPO, décalés comme lui : un côté qui les touche est mitoyen (pas de débord).
+    const voisins = S.bats.filter((v) => v !== bat).map((v) => ({ type: 'MultiPolygon', coordinates: v.polys.map((p) => p.map((r) => r.map(([x, y]) => [x + rec.dx, y + rec.dy]))) }));
+    S.res = EV3.analyseRoof(S.load.P, rec.geom, { voisins });
+    if (!S.res.pans.length) throw new UserError("Aucun pan exploitable sur ce bâtiment (toit trop petit, masqué par la végétation, non classé par l'IGN, ou construit après le relevé LiDAR).");
     S.model = null;
     try {
-      const m = EV3.modeleToit(S.res, rec.geom);
-      if (m.faces.length && m.couverture > 0.8 && m.couverture < 1.2) S.model = m;
+      // Maquette sur le contour du toit mesuré (débords compris), gardée si elle colle à la mesure
+      const D = S.res.debord;
+      const cg = D && D.contourMesure ? { type: 'MultiPolygon', coordinates: D.contourMesure } : rec.geom;
+      const m = EV3.modeleToit(S.res, cg);
+      const a3 = m.faces.reduce((s, f) => s + aire3d(f.pts), 0);
+      if (m.faces.length && m.couverture > 0.85 && m.couverture < 1.15 && Math.abs(a3 / Math.max(1, S.res.surfaceToiture) - 1) < 0.08) S.model = m;
     } catch (e) { console.warn('maquette', e); }
     if (S.model && S.model.contour) S.polys = S.model.contour; // emprise redressée (murs d'équerre)
     colorPoints();
@@ -2193,10 +2423,19 @@ async function selectBuilding(bat, adresse, force = false) {
   }
 }
 
+function aire3d(pts) {
+  let sx = 0, sy = 0, sz = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    sx += (a[1] - b[1]) * (a[2] + b[2]); sy += (a[2] - b[2]) * (a[0] + b[0]); sz += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  return Math.hypot(sx, sy, sz) / 2;
+}
+
 function render() {
   const r = S.res;
   $('result').hidden = false;
-  $('rTotal').innerHTML = `${fmt(r.surfaceReelle)}<small>m²</small>`;
+  $('rTotal').innerHTML = `${fmt(r.surfaceToiture)}<small>m²</small>`;
   $('rAddr').textContent = S.adresse;
   $('rEmprise').textContent = `${fmt(r.emprise)} m²`;
   $('rNb').textContent = String(r.pans.length);
@@ -2213,7 +2452,10 @@ function render() {
     tr.addEventListener('click', () => highlight(k, tr));
     tb.appendChild(tr);
   });
-  $('rTable').tFoot.innerHTML = `<tr><td>Total</td><td></td><td></td><td>${fmt(r.surfaceSolPans)}</td><td>${fmt(r.surfaceReelle)}</td></tr>`;
+  const D = r.debord;
+  $('rTable').tFoot.innerHTML = `<tr><td colspan="3">Pans (emprise)</td><td>${fmt(r.surfaceSolPans)}</td><td>${fmt(r.surfaceReelle)}</td></tr>`
+    + (D ? `<tr><td colspan="3">Débords mesurés${D.moyen != null ? ' (≈ ' + Math.round(D.moyen * 100) + ' cm)' : ''}</td><td>${fmt(D.surfaceSol)}</td><td>${fmt(D.surfaceReelle)}</td></tr>` : '')
+    + `<tr><td colspan="3">Total couverture</td><td>${fmt(r.surfaceSolPans + (D ? D.surfaceSol : 0))}</td><td>${fmt(r.surfaceToiture)}</td></tr>`;
   $('rLinBox').hidden = !S.model;
   if (S.model) {
     $('rLin').innerHTML = Object.entries(LIGNES).map(([k, d]) => {
@@ -2228,11 +2470,16 @@ function render() {
   const dates = S.load.dates.map((d) => new Date(String(d).slice(0, 10))).filter((d) => !isNaN(d));
   if (dates.length) notes.push(['', `Relevé LiDAR de ${dates[0].toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}. Un toit modifié depuis n'apparaît pas.`]);
   notes.push([expl < 0.8 ? 'warn' : '', `${Math.round(expl * 100)} % des points du toit tombent sur un pan${expl < 0.8 ? ' : lucarnes, cheminées ou végétation à vérifier sur place.' : '.'} Densité ${fmt(r.densite, 0)} pts/m².`]);
-  if (trou > 0.05) notes.push(['warn', `${fmt(r.surfaceSansPan)} m² d'emprise sans point exploitable (${Math.round(trou * 100)} %), non comptés dans le total.`]);
+  if (trou > 0.05) notes.push(['warn', `${fmt(r.surfaceSansPan)} m² sans point LiDAR (${Math.round(trou * 100)} % : ardoise sombre, arbre, cheminée), comptés avec la pente du pan voisin.`]);
+  if (r.surfaceHorsBatiment > 1) notes.push(['warn', `${fmt(r.surfaceHorsBatiment)} m² de l'emprise BD TOPO où le laser voit le sol : retirés.`]);
+  if (D) {
+    const mit = D.cotes.filter((c) => c.mitoyen).length;
+    notes.push([D.partMesuree < 0.5 ? 'warn' : '', `Débords lus sur le relevé côté par côté : ${fmt(D.surfaceReelle)} m²${D.moyen != null ? ', ≈ ' + Math.round(D.moyen * 100) + ' cm en moyenne' : ''}${mit ? ', ' + mit + ' côté' + (mit > 1 ? 's' : '') + ' mitoyen' + (mit > 1 ? 's' : '') + ' sans débord' : ''}.`]);
+  }
   const dec = Math.hypot(S.shift[0], S.shift[1]);
   if (dec > 0) notes.push(['', `Contour BD TOPO recalé de ${fmt(dec)} m sur le relevé LiDAR.`]);
   if (r.source !== 'classe bâtiment') notes.push(['warn', `Points du toit retenus par ${r.source}.`]);
-  notes.push(['', 'Surface réelle = surface au sol de chaque pan ÷ cos(pente), débords inclus dans la limite de l\'emprise BD TOPO.']);
+  notes.push(['', 'Surface réelle = surface au sol de chaque pan ÷ cos(pente). Les débords sont mesurés dans le nuage de points (le pan qui continue au-delà du mur).']);
   $('rNotes').innerHTML = notes.map(([c, t]) => `<li class="${c}">${t}</li>`).join('');
 }
 
