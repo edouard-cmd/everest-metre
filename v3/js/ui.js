@@ -73,10 +73,8 @@
   const TITRES = { devis: 'Devis', chantier: 'Chantier', chantiers: 'Chantiers', reseaux: 'Réseaux', reglages: 'Réglages' };
   const ALIAS = { metre: 'devis' };          // anciens liens
   const ONGLET = { chantiers: 'devis' };     // la liste des chantiers vit sous l'onglet Devis
-  /* Au lancement : le dernier onglet utilisé ; la première fois, Chantier sur téléphone, Devis sur ordinateur. */
+  /* L'écran de départ : Chantier sur téléphone (photos, voix, post), Devis sur ordinateur. Toujours le même, pour s'y retrouver. */
   function accueil() {
-    let d = null; try { d = localStorage.getItem('everest-v3-onglet'); } catch (e) {}
-    if (d && vues[d]) return d;
     return window.matchMedia('(min-width: 900px)').matches ? 'devis' : 'chantier';
   }
   function route() {

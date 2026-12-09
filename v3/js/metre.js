@@ -10,7 +10,7 @@
 
   let map = null, couches = {}, S = null;
   const large = () => window.matchMedia('(min-width: 900px)').matches;
-  const etatVide = () => ({ etape: 'vide', adresse: null, origin: null, bats: [], sel: [], maq: null, metres: [], tot: null, debord: Store.reglages().debord, traj: null, chantierId: null, note: '', erreur: null });
+  const etatVide = () => ({ etape: 'vide', adresse: null, recherche: null, origin: null, bats: [], sel: [], maq: null, metres: [], tot: null, debord: Store.reglages().debord, traj: null, chantierId: null, note: '', erreur: null });
 
   /* ================= carte ================= */
   function initCarte() {
@@ -55,7 +55,7 @@
     const b = L.latLngBounds(ll.map((c) => [c[1], c[0]]));
     const zone = $('#sheet').parentElement.getBoundingClientRect();
     const st = $('#sheet').dataset.state;
-    const hSheet = st === 'peek' ? 132 : zone.height * 0.52;
+    const hSheet = st === 'peek' ? 132 : st === 'resume' ? 250 : zone.height * 0.52;
     const opt = large()
       ? { paddingTopLeft: [60, 90], paddingBottomRight: [416 + 60, 60] }
       : { paddingTopLeft: [40, 84], paddingBottomRight: [70, hSheet + 24] };
@@ -64,19 +64,19 @@
 
   /* ================= dessin ================= */
   const ll = (c) => [c[1], c[0]];
+  /* Les toits autour de l'adresse restent dessinés : on en touche un, il est mesuré. */
   function dessinerBats() {
     couches.bats.clearLayers();
     if (!S.bats.length || !S.origin) return;
     const fiche = S.etape === 'fiche' || S.etape === 'mesure';
     S.bats.forEach((b) => {
       const on = S.sel.indexOf(b.id) >= 0;
-      if (fiche && !on) return;
       const mod = maqDe(b.id);
-      if (fiche && mod && mod.faces && mod.faces.length) return; // la maquette LiDAR dessine le toit
+      if (on && fiche && mod && mod.faces && mod.faces.length) return; // la maquette LiDAR dessine le toit
       const poly = L.polygon(EM.unlocal(b.pts, S.origin).map(ll), on
         ? { color: '#FF7A3D', weight: 3.5, fillColor: '#FF7A3D', fillOpacity: fiche ? 0.12 : 0.28, dashArray: S.etape === 'mesure' ? '8 8' : null }
-        : { color: '#FFFFFF', weight: 2, fillColor: '#FFFFFF', fillOpacity: 0.1, dashArray: '6 6' });
-      if (S.etape === 'choix') poly.on('click', () => basculer(b.id));
+        : { color: '#FFFFFF', weight: fiche ? 1.5 : 2, opacity: fiche ? 0.75 : 1, fillColor: '#FFFFFF', fillOpacity: fiche ? 0.04 : 0.1, dashArray: '6 6' });
+      if (S.etape === 'choix' || S.etape === 'fiche') poly.on('click', (e) => { L.DomEvent.stopPropagation(e); toucherBat(b.id); });
       poly.addTo(couches.bats);
     });
   }
@@ -92,7 +92,8 @@
       const mod = S.maq && S.maq.statut === 'ok' ? S.maq.modeles[i] : null;
       let bas = null;
       if (mod && mod.faces && mod.faces.length) {
-        mod.faces.forEach((f) => L.polygon(f.ll.map(ll), { stroke: false, fillColor: PANC[f.pan % PANC.length], fillOpacity: 0.38, interactive: false }).addTo(couches.maq));
+        // toucher le toit mesuré ouvre le détail
+        mod.faces.forEach((f) => L.polygon(f.ll.map(ll), { stroke: false, fillColor: PANC[f.pan % PANC.length], fillOpacity: 0.38 }).on('click', (e) => { L.DomEvent.stopPropagation(e); etatFiche('full'); }).addTo(couches.maq));
         mod.aretes.filter((e) => ARETES[e.type]).forEach((e) => {
           L.polyline([ll(e.a), ll(e.b)], { color: '#14181B', opacity: 0.55, weight: 7, lineCap: 'round', interactive: false }).addTo(couches.maq);
           L.polyline([ll(e.a), ll(e.b)], { color: ARETES[e.type], weight: 3.5, lineCap: 'round', interactive: false }).addTo(couches.maq);
@@ -126,11 +127,23 @@
 
   /* ================= panneau ================= */
   const sheet = () => $('#sheet');
-  function etatPanneau(s) { sheet().dataset.state = s; setTimeout(() => map && map.invalidateSize({ pan: false }), 300); }
+  function etatPanneau(s) { sheet().dataset.state = s; if (s !== 'full') $('#sheetBody').scrollTop = 0; setTimeout(() => map && map.invalidateSize({ pan: false }), 300); }
+  /* Fiche sur téléphone : un résumé en bas de la carte, et le détail en plein écran.
+     Le détail prend une entrée d'historique : le retour du téléphone le referme. */
+  let razApresRetour = false;
+  function etatFiche(s) {
+    if (large() || S.etape !== 'fiche') return;
+    if (s === 'full') {
+      etatPanneau('full');
+      if (!(history.state && history.state.everest === 'detail')) history.pushState({ everest: 'detail' }, '', location.hash);
+    } else {
+      etatPanneau('resume');
+      if (history.state && history.state.everest === 'detail') history.back();
+    }
+  }
   function initPanneau() {
     const sh = sheet(), grip = $('#sheetGrip');
     let y0 = null, h0 = 0, bouge = false;
-    const ordre = ['peek', 'half', 'full'];
     const debut = (e) => { if (large()) return; y0 = e.clientY; h0 = sh.getBoundingClientRect().height; bouge = false; sh.style.transition = 'none'; (e.target.setPointerCapture && e.target.setPointerCapture(e.pointerId)); };
     const deplacer = (e) => {
       if (y0 == null) return;
@@ -141,8 +154,14 @@
     const fin = (e) => {
       if (y0 == null) return;
       const dy = e.clientY - y0; y0 = null; sh.style.transition = ''; const hcur = sh.getBoundingClientRect().height; sh.style.height = '';
-      if (!bouge) { const i = ordre.indexOf(sh.dataset.state); etatPanneau(ordre[(i + 1) % 3]); return; }
       const H = sh.parentElement.getBoundingClientRect().height;
+      if (S.etape === 'fiche') { // résumé ou plein écran, rien entre les deux
+        if (!bouge) { etatFiche(sh.dataset.state === 'full' ? 'resume' : 'full'); return; }
+        etatFiche(hcur - dy * 0.15 > H * 0.45 ? 'full' : 'resume');
+        return;
+      }
+      const ordre = ['peek', 'half', 'full'];
+      if (!bouge) { const i = ordre.indexOf(sh.dataset.state); etatPanneau(ordre[(i + 1) % 3]); return; }
       const cibles = { peek: 132, half: H * 0.52, full: H - 70 };
       let best = 'half', bd = 1e9;
       Object.keys(cibles).forEach((k) => { const d = Math.abs(cibles[k] - (hcur - dy * 0.15)); if (d < bd) { bd = d; best = k; } });
@@ -159,12 +178,13 @@
     b.innerHTML = html;
     lier(b);
   }
-  const entete = () => S.adresse ? '<div class="addr" data-drag><div class="grow"><h2>' + esc(S.adresse.label.split(/\s\d{5}\s/)[0]) + '</h2><p>' + esc([S.adresse.cp, S.adresse.ville].filter(Boolean).join(' ') || S.adresse.label) + '</p></div>'
+  const entete = () => S.adresse ? '<div class="addr" data-drag><div class="grow"><h2>' + esc(S.adresse.label.split(/\s\d{5}\s/)[0]) + '</h2><p>' + esc([S.adresse.cp, S.adresse.ville].filter(Boolean).join(' ') || S.adresse.label) + (S.adresse.proche ? ' · <span class="approx">adresse la plus proche</span>' : '') + '</p></div>'
+    + (S.etape === 'fiche' ? '<button class="reduire" data-act="reduire" aria-label="Revenir à la carte">' + ic('chev-r', 'ic-s rot-bas') + 'Carte</button>' : '')
     + '<button class="fermer-fiche" data-act="fermer" aria-label="Fermer et faire une nouvelle recherche">' + ic('x') + '</button></div>' : '';
 
   function vueVide() {
     const ch = Store.chantiers().slice(0, 4);
-    return '<div class="peek-hint" data-drag>' + ic('roof') + '<div><b>Quel toit on chiffre ?</b><span>Tape l\'adresse du client, ou appuie longuement sur un toit.</span></div></div>'
+    return '<div class="peek-hint" data-drag>' + ic('roof') + '<div><b>Quel toit on chiffre ?</b><span>Tape l\'adresse du client, puis touche le toit. Ailleurs : appui long sur un toit.</span></div></div>'
       + (ch.length ? '<div class="section"><span class="eyebrow">Derniers chantiers</span><div class="list">' + ch.map((c) =>
         '<button class="pan-row" style="width:100%;border-left:0;border-right:0;border-top:0;background:none;text-align:left" data-act="rouvrir" data-id="' + esc(c.id) + '"><b>' + esc(c.label.split(/\s\d{5}\s/)[0]) + '<br><small class="muted" style="font-weight:600">' + esc(c.ville || '') + ' · ' + UI.dateCourte(c.date) + '</small></b><span class="num">' + (c.dev ? nf(c.dev, 0) + ' m²' : '') + '</span></button>').join('') + '</div><a class="btn btn-ghost btn-sm" href="#/chantiers" style="margin-top:6px">Tous les chantiers ' + ic('chev-r', 'ic-s') + '</a></div>' : '');
   }
@@ -180,7 +200,7 @@
   }
   function vueChoix() {
     return entete()
-      + '<p style="margin:12px 0 0;font-weight:600">Quel toit mesurer ? <span class="muted" style="font-weight:500">Touche-le sur la photo ou ici.</span></p>'
+      + '<p style="margin:12px 0 0;font-weight:600">Quel toit mesurer ? <span class="muted" style="font-weight:500">Touche-le sur la photo, ou coche-les ici pour en mesurer plusieurs.</span></p>'
       + '<div class="bat-list">' + S.bats.map((b) => {
         const on = S.sel.indexOf(b.id) >= 0;
         return '<button class="bat" aria-pressed="' + on + '" data-act="bat" data-id="' + esc(b.id) + '"><span class="tick">' + (on ? ic('check', 'ic-s') : '') + '</span><span class="grow"><b>' + esc(b.label) + '</b><small>' + nf(b.aire, 0) + ' m² au sol' + (b.props && b.props.usage_1 ? ' · ' + esc(b.props.usage_1.toLowerCase()) : '') + '</small></span></button>';
@@ -200,6 +220,11 @@
     const reg = Store.reglages();
     const deb = S.metres.length === 1 ? m0.debord : null;
     let h = entete();
+    // résumé (téléphone) : la surface, l'essentiel, et le bouton qui ouvre tout le détail en plein écran
+    h += '<div class="resume" data-drag><div class="resume-l"><div class="resume-chiffre"><span class="num">' + nf(t.dev, 1) + '</span><span>m²</span></div>'
+      + '<p>' + [Math.round(t.pente) + '° de pente', t.pans.length ? t.pans.length + ' pan' + (t.pans.length > 1 ? 's' : '') : '', nf(t.emprise, 0) + ' m² au sol'].filter(Boolean).join(' · ') + (lidar ? '' : ' · <b>estimation</b>') + '</p></div></div>'
+      + '<div class="resume-btns"><button class="btn btn-primary" data-act="detail">Voir le détail' + ic('chev-r', 'ic-s rot-haut') + '</button><button class="btn" data-act="3d">' + ic('cube') + '3D</button></div>';
+    h += '<div class="detail">';
     h += '<div class="hero' + (lidar ? '' : ' estim') + '"><span class="eyebrow">Surface de toiture développée</span>'
       + '<div class="big"><span class="num">' + nf(t.dev, 1) + '</span><span>m²</span></div>'
       + '<p>' + (lidar ? 'Mesurée pan par pan dans le relevé laser IGN' + (m0.dateLidar ? ' (' + esc(String(m0.dateLidar).slice(0, 4)) + ')' : '') + ', débords compris.' : 'Estimée sur le contour et la hauteur du bâtiment : le relevé laser ne couvre pas encore ce toit. À vérifier sur place.') + '</p></div>';
@@ -250,6 +275,7 @@
       + '<button class="tool" data-act="autre">' + ic('edit') + 'Autre toit</button></div>';
     h += '<div class="actions"><button class="btn btn-primary" data-act="enregistrer">' + ic(S.chantierId ? 'check' : 'save') + (S.chantierId ? 'Enregistré' : 'Enregistrer') + '</button>'
       + '<button class="btn" data-act="copier">' + ic('copy') + 'Copier le métré</button></div>';
+    h += '</div>';
     return h;
   }
 
@@ -261,12 +287,14 @@
 
   async function action(a, el) {
     if (a === 'fermer') return fermerFiche();
+    if (a === 'detail') return etatFiche('full');
+    if (a === 'reduire') return etatFiche('resume');
     if (a === 'bat') return basculer(el.dataset.id);
     if (a === 'mesurer') return mesurer();
     if (a === 'reessayer') return S.adresse && choisirAdresse(S.adresse);
     if (a === 'rouvrir') return ouvrirChantier(el.dataset.id);
     if (a === 'debord') { const v = el.dataset.v; S.debord = v === 'mesure' ? null : Number(v); calculer(); rendre(); dessinerMaquette(); return; }
-    if (a === 'autre') { S.etape = 'choix'; S.maq = null; S.chantierId = null; rendre(); dessinerBats(); dessinerMaquette(); etatPanneau('half'); cadrer([].concat(...S.bats.map((b) => b.pts))); return; }
+    if (a === 'autre') { if (history.state && history.state.everest === 'detail') history.back(); S.etape = 'choix'; S.maq = null; S.chantierId = null; rendre(); dessinerBats(); dessinerMaquette(); etatPanneau('half'); cadrer([].concat(...S.bats.map((b) => b.pts))); return; }
     if (a === '3d') return voir3d();
     if (a === 'route') return itineraire();
     if (a === 'partager') return partager();
@@ -279,7 +307,8 @@
   }
 
   /* ================= sortir d'une fiche ================= */
-  /* Croix de la fiche, croix de la recherche ou retour du téléphone : on revient à l'écran de départ, la carte reste où elle est. */
+  /* La croix (fiche ou recherche) vide la carte pour une nouvelle recherche.
+     Le retour du téléphone referme d'abord le détail, puis ramène à l'écran d'où l'on venait (Chantier). */
   function remettreAZero() {
     regle.stop();
     Object.assign(S, etatVide());
@@ -288,15 +317,14 @@
     rendre(); etatPanneau('peek');
   }
   function fermerFiche() {
-    if (history.state && history.state.everest === 'fiche') history.back(); // le retour passe par popstate
-    else remettreAZero();
-  }
-  function entrerFiche() {
-    if (!(history.state && history.state.everest === 'fiche')) history.pushState({ everest: 'fiche' }, '', location.hash);
+    if (history.state && history.state.everest === 'detail') { razApresRetour = true; history.back(); return; }
+    remettreAZero();
   }
   window.addEventListener('popstate', (e) => {
+    if (!S) return;
+    if (razApresRetour) { razApresRetour = false; remettreAZero(); return; }
     if (UI.courante() !== 'devis') return;
-    if (!(e.state && e.state.everest === 'fiche') && S && S.etape !== 'vide') remettreAZero();
+    if (!(e.state && e.state.everest === 'detail') && sheet().dataset.state === 'full' && S.etape === 'fiche' && !large()) etatPanneau('resume');
   });
 
   /* ================= déroulé ================= */
@@ -310,8 +338,7 @@
   }
   async function choisirAdresse(a, forcerPt) {
     regle.stop();
-    Object.assign(S, etatVide(), { adresse: a, etape: 'recherche' });
-    entrerFiche();
+    Object.assign(S, etatVide(), { adresse: a, recherche: a, etape: 'recherche' });
     poserAdresse(a); couches.maq.clearLayers(); couches.cotes.clearLayers(); couches.bats.clearLayers();
     rendre(); etatPanneau('peek');
     map.flyTo([a.lat, a.lon], 19.25, { duration: 1 });
@@ -327,7 +354,11 @@
       cible = S.bats.find((b) => EM.inPoly(p.x, p.y, b.pts));
       if (!cible) { let d0 = 1e9; S.bats.forEach((b) => { const d = Math.hypot(b.c.x - p.x, b.c.y - p.y); if (d < d0) { d0 = d; cible = b; } }); if (d0 > 30) cible = null; }
     } else if (S.bats[0].contient) cible = S.bats[0];
-    if (cible) { S.sel = [cible.id]; return mesurer(); }
+    if (cible) {
+      S.sel = [cible.id];
+      if (forcerPt) { const a2 = await adresseDuBat(cible); if (S.recherche !== a) return; if (a2) { S.adresse = a2; S.recherche = a2; poserAdresse(a2); } }
+      return mesurer();
+    }
     S.sel = [S.bats[0].id]; S.etape = 'choix';
     rendre(); dessinerBats(); etatPanneau('half');
     cadrer([].concat(...S.bats.slice(0, 4).map((b) => b.pts)));
@@ -335,11 +366,62 @@
   async function releverIci(latlng) {
     if (S.etape === 'recherche' || S.etape === 'mesure') return;
     toast('Mesure du toit touché…', 1600);
-    let a;
-    try { a = await EM.inverse(latlng.lng, latlng.lat); } catch (e) { a = null; }
-    a = Object.assign({ label: latlng.lat.toFixed(5) + ', ' + latlng.lng.toFixed(5) }, a || {}, { lon: latlng.lng, lat: latlng.lat });
-    if (!a.ville && a.label) { const m = a.label.match(/(\d{5})\s+(.+)$/); if (m) { a.cp = m[1]; a.ville = m[2]; } }
+    const a = { label: latlng.lat.toFixed(5) + ', ' + latlng.lng.toFixed(5), lon: latlng.lng, lat: latlng.lat };
     choisirAdresse(a, latlng);
+  }
+
+  /* Adresse d'un bâtiment : le point adresse posé dans son emprise, sinon le plus proche de ses murs
+     (et pas l'adresse tapée dans la recherche quand on a touché la maison d'à côté). */
+  function distBord(pts, x, y) {
+    let d = Infinity;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const ax = pts[j].x, ay = pts[j].y, dx = pts[i].x - ax, dy = pts[i].y - ay, l2 = dx * dx + dy * dy || 1e-9;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2));
+      d = Math.min(d, Math.hypot(x - ax - t * dx, y - ay - t * dy));
+    }
+    return d;
+  }
+  async function adresseDuBat(b) {
+    if (!b || !S.origin) return null;
+    const q = EM.unlocal([pointInterieur(b.pts)], S.origin)[0];
+    let feats = [];
+    for (const u of ['https://data.geopf.fr/geocodage/reverse?index=address&limit=8&lon=' + q[0] + '&lat=' + q[1],
+      'https://api-adresse.data.gouv.fr/reverse/?limit=8&lon=' + q[0] + '&lat=' + q[1]]) {
+      try {
+        const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 4000);
+        const r = await fetch(u, { signal: ctl.signal }); clearTimeout(tm);
+        if (!r.ok) continue;
+        feats = ((await r.json()).features || []).filter((f) => f.geometry && f.properties && f.properties.label);
+        if (feats.length) break;
+      } catch (e) {}
+    }
+    if (!feats.length) return null;
+    let best = null;
+    for (const f of feats) {
+      const c = f.geometry.coordinates, p = EM.local([c], S.origin)[0];
+      const d = EM.inPoly(p.x, p.y, b.pts) ? 0 : distBord(b.pts, p.x, p.y);
+      const score = d + (f.properties.type === 'housenumber' ? 0 : 12);
+      if (!best || score < best.score) best = { f, d, score };
+    }
+    const pr = best.f.properties, c = best.f.geometry.coordinates;
+    return { label: pr.label, ville: pr.city || '', cp: pr.postcode || '', lon: c[0], lat: c[1], proche: best.d > 1 };
+  }
+  /* Toucher un toit sur la carte : il est mesuré tout de suite, avec sa propre adresse. */
+  async function toucherBat(id) {
+    if (regle.actif || S.etape === 'recherche' || S.etape === 'mesure') return;
+    const b = S.bats.find((x) => x.id === id); if (!b) return;
+    if (S.etape === 'fiche' && S.sel.length === 1 && S.sel[0] === id) { etatFiche('full'); return; }
+    const r = S.recherche;
+    let a = null;
+    if (r && S.origin) { const p = EM.local([[r.lon, r.lat]], S.origin)[0]; if (EM.inPoly(p.x, p.y, b.pts)) a = r; }
+    S.sel = [id]; S.chantierId = null; S.note = ''; S.traj = null; S.debord = Store.reglages().debord;
+    S.etape = 'mesure'; S.maq = { key: 'adresse', statut: 'calcul', modeles: [], etape: 0 };
+    if (!a) S.adresse = Object.assign({}, S.adresse, { label: 'Toit touché', cp: '', ville: 'Recherche de son adresse…', proche: false });
+    rendre(); dessinerBats(); dessinerMaquette(); etatPanneau('peek');
+    if (!a) { const q = EM.unlocal([pointInterieur(b.pts)], S.origin)[0]; a = (await adresseDuBat(b)) || { label: 'Toit sans adresse connue', cp: '', ville: (S.adresse && S.adresse.ville) || '', lon: q[0], lat: q[1] }; }
+    if (S.sel[0] !== id) return;
+    S.adresse = a; poserAdresse(a);
+    mesurer();
   }
 
   function cleMaq() {
@@ -367,7 +449,7 @@
     calculer();
     S.etape = 'fiche';
     rendre(); dessinerBats(); dessinerMaquette();
-    etatPanneau(large() ? 'half' : 'half');
+    etatPanneau(large() ? 'half' : 'resume');
     cadrer([].concat(...S.metres.map((m) => m.pts)));
   }
   function calculer() {
@@ -431,7 +513,6 @@
     });
     Object.assign(S, etatVide(), { adresse: { label: c.label, ville: c.ville, cp: c.cp, lon: c.lon, lat: c.lat }, origin: o, bats, sel: bats.map((b) => b.id), debord: c.debord == null ? null : c.debord, note: c.note || '', chantierId: c.id });
     poserAdresse(S.adresse);
-    entrerFiche();
     if (!bats.length) return choisirAdresse(S.adresse);
     map.setView([c.lat, c.lon], 19, { animate: false });
     if (EM.releve) EM.releve(bats, o).catch(() => {});
@@ -453,7 +534,7 @@
     const a = S.adresse, b = selection()[0]; if (!a) return;
     let lat = a.lat, lon = a.lon, cible = '';
     if (b && S.origin) { const q = EM.unlocal([pointInterieur(b.pts)], S.origin)[0]; lon = q[0]; lat = q[1]; cible = (b.props && b.props.cleabs) || ''; }
-    window.open('../3d.html?v=20261209b#' + lat.toFixed(7) + ',' + lon.toFixed(7) + (cible ? ';' + cible : ''), '_blank');
+    window.open('../3d.html?v=20261209c#' + lat.toFixed(7) + ',' + lon.toFixed(7) + (cible ? ';' + cible : ''), '_blank');
   }
   function itineraire() {
     const a = S.adresse; if (!a) return;
@@ -572,5 +653,5 @@
     },
     quitter() { regle.stop(); }
   });
-  window.Metre = { ouvrirChantier, etat: () => S };
+  window.Metre = { ouvrirChantier, etat: () => S, carte: () => map };
 })();
