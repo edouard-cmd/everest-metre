@@ -1160,6 +1160,59 @@
           vides = reste;
         }
       }
+      // hauteurs plausibles : un pan prolongé sur une zone où le LiDAR a peu de points peut
+      // monter au-dessus du faîtage mesuré ou plonger sous l'égout. Ces mailles passent au
+      // pan voisin dont le plan, lui, reste dans la plage des hauteurs du toit.
+      {
+        const zS = res.zSol, hF = res.faitage, hE = res.egout;
+        if (Number.isFinite(zS) && Number.isFinite(hF) && Number.isFinite(hE) && hF > hE) {
+          const zHaut = zS + hF + 0.6, zBas = zS + Math.max(0, hE - 1.5);
+          const plausible = (k, i, j) => { const z = zOf(k, (i + 0.5) * cs, (j + 0.5) * cs); return z <= zHaut && z >= zBas; };
+          // seuls les pans qui sortent franchement de la plage (1,2 m au-dessus du faîtage, 2,5 m sous l'égout) sont repris
+          const suspect = new Set();
+          for (const [kk, k] of lab) {
+            const [i, j] = kk.split(',').map(Number), z = zOf(k, (i + 0.5) * cs, (j + 0.5) * cs);
+            if (z > zS + hF + 1.2 || z < zS + Math.max(0, hE - 2.5)) suspect.add(k);
+          }
+          for (let pass = 0; pass < 200 && suspect.size; pass++) {
+            const maj = [];
+            for (const [kk, k] of lab) {
+              if (!suspect.has(k)) continue;
+              const [i, j] = kk.split(',').map(Number);
+              if (plausible(k, i, j)) continue;
+              const cnt = new Map();
+              for (const [di, dj] of N8) { const v = at(i + di, j + dj); if (v >= 0 && v !== k && plausible(v, i, j)) cnt.set(v, (cnt.get(v) || 0) + 1); }
+              if (!cnt.size) continue;
+              maj.push([kk, [...cnt.entries()].sort((a, b) => b[1] - a[1])[0][0]]);
+            }
+            if (!maj.length) break;
+            for (const [kk, v] of maj) lab.set(kk, v);
+          }
+        }
+      }
+      // deux pans voisins parallèles à moins de 45 cm l'un de l'autre sont le même pan
+      // (bandes de vol du LiDAR légèrement décalées) : pas de ressaut, le petit rejoint le grand
+      {
+        const taille = new Map();
+        for (const k of lab.values()) taille.set(k, (taille.get(k) || 0) + 1);
+        const touche = new Set();
+        for (const [kk, k] of lab) {
+          const [i, j] = kk.split(',').map(Number);
+          for (const [di, dj] of N4) { const o = at(i + di, j + dj); if (o >= 0 && o !== k) touche.add(Math.min(k, o) + '-' + Math.max(k, o)); }
+        }
+        const fusion = new Map();
+        const racineF = (x) => { while (fusion.has(x)) x = fusion.get(x); return x; };
+        for (const key of touche) {
+          let [k, o] = key.split('-').map(Number);
+          k = racineF(k); o = racineF(o);
+          if (k === o || !parallele(k, o)) continue;
+          const [grand, petit] = (taille.get(k) || 0) >= (taille.get(o) || 0) ? [k, o] : [o, k];
+          let s = 0, n = 0;
+          for (const [kk, v] of lab) if (racineF(v) === petit) { const [i, j] = kk.split(',').map(Number); s += Math.abs(zOf(grand, (i + 0.5) * cs, (j + 0.5) * cs) - zOf(petit, (i + 0.5) * cs, (j + 0.5) * cs)); n++; }
+          if (n && s / n < 0.45) { fusion.set(petit, grand); taille.set(grand, (taille.get(grand) || 0) + (taille.get(petit) || 0)); }
+        }
+        if (fusion.size) for (const [kk, v] of [...lab]) lab.set(kk, racineF(v));
+      }
       // petits îlots (< 0,8 m²) rendus au pan qui les entoure, puis lissage des bords en dents de scie
       for (let pass = 0; pass < 3; pass++) {
         const vus = new Set();
