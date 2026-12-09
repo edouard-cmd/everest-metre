@@ -159,7 +159,8 @@
     b.innerHTML = html;
     lier(b);
   }
-  const entete = () => S.adresse ? '<div class="addr" data-drag><h2>' + esc(S.adresse.label.split(/\s\d{5}\s/)[0]) + '</h2><p>' + esc([S.adresse.cp, S.adresse.ville].filter(Boolean).join(' ') || S.adresse.label) + '</p></div>' : '';
+  const entete = () => S.adresse ? '<div class="addr" data-drag><div class="grow"><h2>' + esc(S.adresse.label.split(/\s\d{5}\s/)[0]) + '</h2><p>' + esc([S.adresse.cp, S.adresse.ville].filter(Boolean).join(' ') || S.adresse.label) + '</p></div>'
+    + '<button class="fermer-fiche" data-act="fermer" aria-label="Fermer et faire une nouvelle recherche">' + ic('x') + '</button></div>' : '';
 
   function vueVide() {
     const ch = Store.chantiers().slice(0, 4);
@@ -259,6 +260,7 @@
   }
 
   async function action(a, el) {
+    if (a === 'fermer') return fermerFiche();
     if (a === 'bat') return basculer(el.dataset.id);
     if (a === 'mesurer') return mesurer();
     if (a === 'reessayer') return S.adresse && choisirAdresse(S.adresse);
@@ -276,6 +278,27 @@
     }
   }
 
+  /* ================= sortir d'une fiche ================= */
+  /* Croix de la fiche, croix de la recherche ou retour du téléphone : on revient à l'écran de départ, la carte reste où elle est. */
+  function remettreAZero() {
+    regle.stop();
+    Object.assign(S, etatVide());
+    couches.bats.clearLayers(); couches.maq.clearLayers(); couches.cotes.clearLayers();
+    $('#q').value = ''; $('#qClear').hidden = true;
+    rendre(); etatPanneau('peek');
+  }
+  function fermerFiche() {
+    if (history.state && history.state.everest === 'fiche') history.back(); // le retour passe par popstate
+    else remettreAZero();
+  }
+  function entrerFiche() {
+    if (!(history.state && history.state.everest === 'fiche')) history.pushState({ everest: 'fiche' }, '', location.hash);
+  }
+  window.addEventListener('popstate', (e) => {
+    if (UI.courante() !== 'devis') return;
+    if (!(e.state && e.state.everest === 'fiche') && S && S.etape !== 'vide') remettreAZero();
+  });
+
   /* ================= déroulé ================= */
   const selection = () => S.bats.filter((b) => S.sel.indexOf(b.id) >= 0);
   function basculer(id) {
@@ -288,6 +311,7 @@
   async function choisirAdresse(a, forcerPt) {
     regle.stop();
     Object.assign(S, etatVide(), { adresse: a, etape: 'recherche' });
+    entrerFiche();
     poserAdresse(a); couches.maq.clearLayers(); couches.cotes.clearLayers(); couches.bats.clearLayers();
     rendre(); etatPanneau('peek');
     map.flyTo([a.lat, a.lon], 19.25, { duration: 1 });
@@ -407,6 +431,7 @@
     });
     Object.assign(S, etatVide(), { adresse: { label: c.label, ville: c.ville, cp: c.cp, lon: c.lon, lat: c.lat }, origin: o, bats, sel: bats.map((b) => b.id), debord: c.debord == null ? null : c.debord, note: c.note || '', chantierId: c.id });
     poserAdresse(S.adresse);
+    entrerFiche();
     if (!bats.length) return choisirAdresse(S.adresse);
     map.setView([c.lat, c.lon], 19, { animate: false });
     if (EM.releve) EM.releve(bats, o).catch(() => {});
@@ -428,7 +453,7 @@
     const a = S.adresse, b = selection()[0]; if (!a) return;
     let lat = a.lat, lon = a.lon, cible = '';
     if (b && S.origin) { const q = EM.unlocal([pointInterieur(b.pts)], S.origin)[0]; lon = q[0]; lat = q[1]; cible = (b.props && b.props.cleabs) || ''; }
-    window.open('../3d.html?v=20261209#' + lat.toFixed(7) + ',' + lon.toFixed(7) + (cible ? ';' + cible : ''), '_blank');
+    window.open('../3d.html?v=20261209b#' + lat.toFixed(7) + ',' + lon.toFixed(7) + (cible ? ';' + cible : ''), '_blank');
   }
   function itineraire() {
     const a = S.adresse; if (!a) return;
@@ -479,7 +504,7 @@
       if (!a) { toast('Adresse introuvable'); return; }
       fermerS(); q.blur(); choisirAdresse(a);
     });
-    clr.addEventListener('click', () => { q.value = ''; clr.hidden = true; liste = []; fermerS(); q.focus(); });
+    clr.addEventListener('click', () => { liste = []; fermerS(); if (S.etape !== 'vide') { fermerFiche(); return; } q.value = ''; clr.hidden = true; q.focus(); });
     document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.map-search')) fermerS(); });
   }
 
