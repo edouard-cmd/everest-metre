@@ -68,6 +68,8 @@ async function fb(env, chemin, params, methode) {
 }
 const attendre = (ms) => new Promise((ok) => setTimeout(ok, ms));
 /* Erreur qu'un nouvel essai ne réglera pas (compte non connecté, photo manquante) : pas de relance. */
+// fin de connexion : un bouton qui ramène dans l'appli (sur iPhone, l'appli installée s'ouvre derrière)
+const RETOUR_APPLI = '<p><a class="b" href="https://edouard-cmd.github.io/everest-metre/v3/#/reseaux/comptes">Revenir dans l\'appli Everest</a></p>';
 const definitif = (msg) => { const e = new Error(msg); e.definitif = true; return e; };
 
 /* ---------------- Facebook ---------------- */
@@ -239,7 +241,7 @@ function choisirPage(meta, pid) {
 function resumeMeta(meta) {
   return '<p class="ok">Page « ' + esc(meta.page.nom) + ' » connectée.</p>'
     + (meta.instagram ? '<p class="ok">Instagram @' + esc(meta.instagram.nom) + ' relié.</p>' : '<p class="ko">Pas de compte Instagram professionnel relié à cette page : passe le compte Instagram en professionnel et relie-le à la page (Paramètres de la page → Comptes liés), puis reconnecte.</p>')
-    + '<p>Tu peux fermer cet onglet et revenir dans l\'appli.</p>';
+    + RETOUR_APPLI;
 }
 
 async function googleDebut(env, origine) {
@@ -279,7 +281,7 @@ async function googleRetour(env, url, origine) {
     const lieux = await listerFiches(j.access_token);
     g.lieux = lieux; g.attente = false;
     if (!lieux.length) { await ecrire(env, 'google', g); return page('Aucune fiche trouvée', '<p class="ko">Ce compte Google ne gère aucune fiche d\'établissement. Connecte le compte propriétaire ou gestionnaire de la fiche.</p>'); }
-    if (lieux.length === 1) { g.lieu = lieux[0]; await ecrire(env, 'google', g); return page('Fiche Google connectée', '<p class="ok">« ' + esc(lieux[0].nom) + ' » est connectée.</p><p>Tu peux fermer cet onglet.</p>'); }
+    if (lieux.length === 1) { g.lieu = lieux[0]; await ecrire(env, 'google', g); return page('Fiche Google connectée', '<p class="ok">« ' + esc(lieux[0].nom) + ' » est connectée.</p>' + RETOUR_APPLI); }
     await ecrire(env, 'google', g);
     const s = await etatOAuth(env, 'lieu');
     return page('Quelle fiche ?', lieux.map((x) => '<a class="b" href="/auth/google/lieu?n=' + encodeURIComponent(x.name) + '&s=' + s + '">' + esc(x.nom) + (x.ville ? ' · ' + esc(x.ville) : '') + '</a>').join(''));
@@ -470,7 +472,7 @@ export default {
         const l = (g.lieux || []).find((x) => x.name === url.searchParams.get('n'));
         if (!l) return page('Fiche inconnue', '<p>Relance la connexion.</p>', 400);
         g.lieu = l; await ecrire(env, 'google', g);
-        return page('Fiche Google connectée', '<p class="ok">« ' + esc(l.nom) + ' » est connectée.</p><p>Tu peux fermer cet onglet.</p>');
+        return page('Fiche Google connectée', '<p class="ok">« ' + esc(l.nom) + ' » est connectée.</p>' + RETOUR_APPLI);
       }
       if (p.startsWith('/api/')) {
         if (!cleOk(env, req.headers.get('x-everest-key'))) return err(env, 'clé d\'accès incorrecte', 401);
