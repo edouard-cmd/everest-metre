@@ -321,6 +321,7 @@
     remettreAZero();
   }
   window.addEventListener('popstate', (e) => {
+    if (!$('#vue3d').hidden && !(e.state && e.state.everest === '3d')) { fermer3d(true); return; }
     if (!S) return;
     if (razApresRetour) { razApresRetour = false; remettreAZero(); return; }
     if (UI.courante() !== 'devis') return;
@@ -534,8 +535,21 @@
     const a = S.adresse, b = selection()[0]; if (!a) return;
     let lat = a.lat, lon = a.lon, cible = '';
     if (b && S.origin) { const q = EM.unlocal([pointInterieur(b.pts)], S.origin)[0]; lon = q[0]; lat = q[1]; cible = (b.props && b.props.cleabs) || ''; }
-    window.open('../3d.html?v=20261209c#' + lat.toFixed(7) + ',' + lon.toFixed(7) + (cible ? ';' + cible : ''), '_blank');
+    // dans l'appli, par-dessus la fiche : « ← Fiche », la croix ou le retour du téléphone y ramènent
+    // un cadre neuf à chaque ouverture : il n'ajoute rien à l'historique du téléphone
+    const f = document.createElement('iframe');
+    f.id = 'vue3dFrame'; f.title = 'Le toit en 3D';
+    f.src = '../3d.html?v=20261209d&depuis=v3#' + lat.toFixed(7) + ',' + lon.toFixed(7) + (cible ? ';' + cible : '');
+    const o = $('#vue3d'); const old = $('#vue3dFrame'); if (old) old.remove();
+    o.insertBefore(f, o.firstChild); o.hidden = false;
+    history.pushState({ everest: '3d' }, '', location.hash);
   }
+  function fermer3d(depuisRetour) {
+    const o = $('#vue3d'); if (o.hidden) return;
+    o.hidden = true; const f = $('#vue3dFrame'); if (f) f.remove();
+    if (!depuisRetour && history.state && history.state.everest === '3d') history.back();
+  }
+  window.addEventListener('message', (e) => { if (e.origin === location.origin && e.data && e.data.everest === 'fermer3d') fermer3d(); });
   function itineraire() {
     const a = S.adresse; if (!a) return;
     const d = Store.reglages().depart;
@@ -643,6 +657,7 @@
         pret = true; S = etatVide();
         initCarte(); initPanneau(); initRecherche();
         $('#btnLocate').addEventListener('click', localiser);
+        $('#vue3dFermer').addEventListener('click', () => fermer3d());
         $('#btnZoomIn').addEventListener('click', () => map.zoomIn());
         $('#btnZoomOut').addEventListener('click', () => map.zoomOut());
         rendre();
