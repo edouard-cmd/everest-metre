@@ -147,7 +147,7 @@
         const contour = (D && D.contourMesure ? D.contourMesure : EV3.toPolygons(rec.geom)).map((rings) => rings[0].map((q) => inv(q[0], q[1])));
         return {
           mesure, contour,
-          faces: m ? m.faces.map((f) => ({ pan: f.pan, ll: f.pts.map((q) => inv(q[0], q[1])) })) : [],
+          faces: m ? m.faces.map((f) => ({ pan: f.pan, ll: f.pts.map((q) => inv(q[0], q[1])), z: f.pts.map((q) => Math.round(q[2] * 100) / 100) })) : [],
           aretes: m ? m.aretes.map((e) => ({ type: e.type, long: e.long, a: inv(e.a[0], e.a[1]), b: inv(e.b[0], e.b[1]) })) : [],
           lineaires: m ? m.lineaires : null,
           surface: res.surfaceToiture,
