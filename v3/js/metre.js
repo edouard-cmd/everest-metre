@@ -10,17 +10,16 @@
 
   let map = null, couches = {}, S = null;
   const large = () => window.matchMedia('(min-width: 900px)').matches;
-  const etatVide = () => ({ etape: 'vide', adresse: null, recherche: null, origin: null, bats: [], sel: [], maq: null, metres: [], tot: null, debord: Store.reglages().debord, traj: null, chantierId: null, note: '', erreur: null });
+  const etatVide = () => ({ etape: 'vide', adresse: null, recherche: null, origin: null, bats: [], sel: [], maq: null, metres: [], tot: null, debord: Store.reglages().debord, traj: null, chantierId: null, note: '', erreur: null, manuel: null, pentePerso: null, calcul: 'auto' });
 
   /* ================= carte ================= */
   function initCarte() {
     if (map) return;
-    map = L.map('map', { zoomControl: false, attributionControl: false, minZoom: 5, maxZoom: 20.5, zoomSnap: 0.25, zoomDelta: 0.5, tap: false, wheelPxPerZoomLevel: 90 })
+    map = L.map('map', { zoomControl: false, attributionControl: false, minZoom: 5, maxZoom: 22, zoomSnap: 0.25, zoomDelta: 0.5, tap: false, wheelPxPerZoomLevel: 90 })
       .setView([49.1829, -0.3707], 12.5);
     L.tileLayer(TILE, { maxZoom: 22, maxNativeZoom: 19, keepBuffer: 3 }).addTo(map);
     if (window.EVM && EVM.couchePCRS) {
       const pcrs = EVM.couchePCRS(L).addTo(map);
-      pcrs.on('load', () => map.setMaxZoom(pcrs.couvre() ? 21.5 : 20.5));
     }
     couches.bats = L.layerGroup().addTo(map);
     couches.maq = L.layerGroup().addTo(map);
@@ -76,7 +75,7 @@
       const poly = L.polygon(EM.unlocal(b.pts, S.origin).map(ll), on
         ? { color: '#FF7A3D', weight: 3.5, fillColor: '#FF7A3D', fillOpacity: fiche ? 0.12 : 0.28, dashArray: S.etape === 'mesure' ? '8 8' : null }
         : { color: '#FFFFFF', weight: fiche ? 1.5 : 2, opacity: fiche ? 0.75 : 1, fillColor: '#FFFFFF', fillOpacity: fiche ? 0.04 : 0.1, dashArray: '6 6' });
-      if (S.etape === 'choix' || S.etape === 'fiche') poly.on('click', (e) => { L.DomEvent.stopPropagation(e); toucherBat(b.id); });
+      poly.on('click', (e) => { L.DomEvent.stopPropagation(e); if (regle.actif) { regle.ajouter(regle.accrocher(e.latlng)); return; } if (S.etape === 'choix' || S.etape === 'fiche') toucherBat(b.id); });
       poly.addTo(couches.bats);
     });
   }
@@ -86,14 +85,14 @@
     return i >= 0 ? S.maq.modeles[i] : null;
   }
   function dessinerMaquette() {
-    couches.maq.clearLayers(); couches.cotes.clearLayers();
+    couches.maq.clearLayers(); couches.cotes.clearLayers(); regle.faces = null;
     if (S.etape !== 'fiche') return;
     S.metres.forEach((m, i) => {
       const mod = S.maq && S.maq.statut === 'ok' ? S.maq.modeles[i] : null;
       let bas = null;
       if (mod && mod.faces && mod.faces.length) {
         // toucher le toit mesuré ouvre le détail
-        mod.faces.forEach((f) => L.polygon(f.ll.map(ll), { stroke: false, fillColor: PANC[f.pan % PANC.length], fillOpacity: 0.38 }).on('click', (e) => { L.DomEvent.stopPropagation(e); etatFiche('full'); }).addTo(couches.maq));
+        mod.faces.forEach((f) => L.polygon(f.ll.map(ll), { stroke: false, fillColor: PANC[f.pan % PANC.length], fillOpacity: 0.38 }).on('click', (e) => { L.DomEvent.stopPropagation(e); if (regle.actif) { regle.ajouter(regle.accrocher(e.latlng)); return; } etatFiche('full'); }).addTo(couches.maq));
         mod.aretes.filter((e) => ARETES[e.type]).forEach((e) => {
           L.polyline([ll(e.a), ll(e.b)], { color: '#14181B', opacity: 0.55, weight: 7, lineCap: 'round', interactive: false }).addTo(couches.maq);
           L.polyline([ll(e.a), ll(e.b)], { color: ARETES[e.type], weight: 3.5, lineCap: 'round', interactive: false }).addTo(couches.maq);
@@ -219,15 +218,24 @@
     const lidar = S.metres.length && S.metres.every((m) => m.mesureLidar);
     const reg = Store.reglages();
     const deb = S.metres.length === 1 ? m0.debord : null;
+    const man = totalManuel(), aLaMain = S.calcul === 'manuel' && man.n > 0;
+    const choixCalcul = '<div class="seg seg-calcul" role="group" aria-label="Calcul de la surface"><button data-act="calcul" data-v="auto" aria-pressed="' + !aLaMain + '">' + ic('cube') + 'Auto 3D</button><button data-act="calcul" data-v="manuel" aria-pressed="' + aLaMain + '">' + ic('ruler') + (man.n ? 'Ma mesure' : 'Je mesure') + '</button></div>';
     let h = entete();
-    // résumé (téléphone) : la surface, l'essentiel, et le bouton qui ouvre tout le détail en plein écran
-    h += '<div class="resume" data-drag><div class="resume-l"><div class="resume-chiffre"><span class="num">' + nf(t.dev, 1) + '</span><span>m²</span></div>'
-      + '<p>' + [Math.round(t.pente) + '° de pente', t.pans.length ? t.pans.length + ' pan' + (t.pans.length > 1 ? 's' : '') : '', nf(t.emprise, 0) + ' m² au sol'].filter(Boolean).join(' · ') + (lidar ? '' : ' · <b>estimation</b>') + '</p></div></div>'
+    // résumé (téléphone) : la surface retenue, l'essentiel, le choix du calcul, et le détail en plein écran
+    h += '<div class="resume" data-drag><div class="resume-l"><div class="resume-chiffre"><span class="num">' + nf(aLaMain ? man.reel : t.dev, 1) + '</span><span>m²</span></div>'
+      + '<p>' + (aLaMain ? 'mesuré à la main · ' + man.n + ' pan' + (man.n > 1 ? 's' : '') + ' · ' + nf(man.sol, 0) + ' m² à plat · auto 3D ' + nf(t.dev, 1) + ' m²'
+        : [Math.round(t.pente) + '° de pente', t.pans.length ? t.pans.length + ' pan' + (t.pans.length > 1 ? 's' : '') : '', nf(t.emprise, 0) + ' m² au sol'].filter(Boolean).join(' · ') + (lidar ? '' : ' · <b>estimation</b>') + (man.n ? ' · à la main ' + nf(man.reel, 1) + ' m²' : '')) + '</p></div></div>'
+      + choixCalcul.replace('seg seg-calcul', 'seg seg-calcul seg-resume')
       + '<div class="resume-btns"><button class="btn btn-primary" data-act="detail">Voir le détail' + ic('chev-r', 'ic-s rot-haut') + '</button><button class="btn" data-act="3d">' + ic('cube') + '3D</button></div>';
     h += '<div class="detail">';
-    h += '<div class="hero' + (lidar ? '' : ' estim') + '"><span class="eyebrow">Surface de toiture développée</span>'
+    if (aLaMain) h += '<div class="hero"><span class="eyebrow">Surface mesurée à la main</span>'
+      + '<div class="big"><span class="num">' + nf(man.reel, 1) + '</span><span>m²</span></div>'
+      + '<p>' + man.n + ' pan' + (man.n > 1 ? 's' : '') + ' tracé' + (man.n > 1 ? 's' : '') + ' sur la photo, ' + nf(man.sol, 1) + ' m² à plat. Calcul auto 3D : ' + nf(t.dev, 1) + ' m².</p></div>';
+    else h += '<div class="hero' + (lidar ? '' : ' estim') + '"><span class="eyebrow">Surface de toiture développée</span>'
       + '<div class="big"><span class="num">' + nf(t.dev, 1) + '</span><span>m²</span></div>'
       + '<p>' + (lidar ? 'Mesurée pan par pan dans le relevé laser IGN' + (m0.dateLidar ? ' (' + esc(String(m0.dateLidar).slice(0, 4)) + ')' : '') + ', débords compris.' : 'Estimée sur le contour et la hauteur du bâtiment : le relevé laser ne couvre pas encore ce toit. À vérifier sur place.') + '</p></div>';
+    h += '<div class="section"><span class="eyebrow">Surface retenue pour le devis</span>' + choixCalcul + '</div>';
+    h += vueMaMesure(man);
     h += '<div class="stats">'
       + '<div class="stat"><small>Pente moyenne</small><span class="num">' + Math.round(t.pente) + '°</span><small style="text-transform:none;letter-spacing:0">' + Math.round(t.pentePct) + ' %</small></div>'
       + '<div class="stat"><small>Emprise au sol</small><span class="num">' + nf(t.emprise, 0) + ' m²</span><small style="text-transform:none;letter-spacing:0">débords compris</small></div>'
@@ -270,6 +278,8 @@
     // outils
     h += '<div class="more">'
       + '<button class="tool" data-act="3d">' + ic('cube') + '3D</button>'
+      + '<button class="tool" data-act="rue">' + ic('eye') + 'Vue de la rue</button>'
+      + '<button class="tool" data-act="regle">' + ic('ruler') + 'Mesurer</button>'
       + '<button class="tool" data-act="route">' + ic('route') + 'Itinéraire</button>'
       + '<button class="tool" data-act="partager">' + ic('share') + 'Partager</button>'
       + '<button class="tool" data-act="autre">' + ic('edit') + 'Autre toit</button></div>';
@@ -277,6 +287,22 @@
       + '<button class="btn" data-act="copier">' + ic('copy') + 'Copier le métré</button></div>';
     h += '</div>';
     return h;
+  }
+
+  /* « Ma mesure » : les pans tracés à la main, pour vérifier ou remplacer le calcul auto */
+  function vueMaMesure(man) {
+    const pans = (S.manuel && S.manuel.pans) || [];
+    let h = '<div class="section"><span class="eyebrow">Ma mesure à la main</span>';
+    if (!pans.length) return h + '<div class="note">Trace toi-même chaque pan sur la photo : longueurs à plat et sur le toit, surface de chaque pan. <button class="lien" data-act="regle">Mesurer</button></div></div>';
+    h += '<ul class="list">' + pans.map((p, i) => '<li class="pan-row"><i class="sw" style="background:#FF7A3D"></i><b>P' + (i + 1) + ' <small class="muted">· ' + nf(p.sol, 1) + ' m² à plat</small></b><span>' + p.pente + '°' + (p.source === 'saisie' ? '*' : '') + '</span><span class="num">' + nf(p.reel, 1) + ' m²</span></li>').join('')
+      + '<li class="pan-row total"><i class="sw"></i><b>Total</b><span></span><span class="num">' + nf(man.reel, 1) + ' m²</span></li></ul>';
+    if (pans.some((p) => p.source === 'saisie')) h += '<p class="muted" style="font-size:13px;margin:6px 0 0">* pente saisie : pas de relevé laser sous ce pan.</p>';
+    h += '<div class="lien-row"><button class="lien" data-act="regle">Ajouter des pans</button><button class="lien" data-act="effacer-main">Effacer</button></div></div>';
+    return h;
+  }
+  function demarrerRegle() {
+    if (history.state && history.state.everest === 'detail') history.back();
+    regle.start();
   }
 
   function lier(root) {
@@ -296,6 +322,13 @@
     if (a === 'debord') { const v = el.dataset.v; S.debord = v === 'mesure' ? null : Number(v); calculer(); rendre(); dessinerMaquette(); return; }
     if (a === 'autre') { if (history.state && history.state.everest === 'detail') history.back(); S.etape = 'choix'; S.maq = null; S.chantierId = null; rendre(); dessinerBats(); dessinerMaquette(); etatPanneau('half'); cadrer([].concat(...S.bats.map((b) => b.pts))); return; }
     if (a === '3d') return voir3d();
+    if (a === 'rue') return vueRue();
+    if (a === 'calcul') {
+      if (el.dataset.v === 'manuel' && !totalManuel().n) { S.calcul = 'manuel'; return demarrerRegle(); }
+      S.calcul = el.dataset.v; if (S.chantierId) enregistrer(); rendre(); return;
+    }
+    if (a === 'regle') return demarrerRegle();
+    if (a === 'effacer-main') { if (!(await UI.confirmer('Effacer ta mesure ?', 'Les pans tracés à la main seront supprimés.', 'Effacer'))) return; S.manuel = { pans: [] }; S.calcul = 'auto'; dessinerManuel(); if (S.chantierId) enregistrer(); rendre(); return; }
     if (a === 'route') return itineraire();
     if (a === 'partager') return partager();
     if (a === 'enregistrer') { enregistrer(); toast('Chantier enregistré'); rendre(); return; }
@@ -312,7 +345,7 @@
   function remettreAZero() {
     regle.stop();
     Object.assign(S, etatVide());
-    couches.bats.clearLayers(); couches.maq.clearLayers(); couches.cotes.clearLayers();
+    couches.bats.clearLayers(); couches.maq.clearLayers(); couches.cotes.clearLayers(); if (couches.manuel) couches.manuel.clearLayers(); regle.ref = null;
     $('#q').value = ''; $('#qClear').hidden = true;
     rendre(); etatPanneau('peek');
   }
@@ -322,6 +355,8 @@
   }
   window.addEventListener('popstate', (e) => {
     if (!$('#vue3d').hidden && !(e.state && e.state.everest === '3d')) { fermer3d(true); return; }
+    if (!$('#vueRue').hidden && !(e.state && e.state.everest === 'rue')) { fermerRue(true); return; }
+    if (regle.actif && !(e.state && e.state.everest === 'regle')) { regle.stop(true); return; }
     if (!S) return;
     if (razApresRetour) { razApresRetour = false; remettreAZero(); return; }
     if (UI.courante() !== 'devis') return;
@@ -340,6 +375,7 @@
   async function choisirAdresse(a, forcerPt) {
     regle.stop();
     Object.assign(S, etatVide(), { adresse: a, recherche: a, etape: 'recherche' });
+    if (couches.manuel) couches.manuel.clearLayers(); regle.ref = null;
     poserAdresse(a); couches.maq.clearLayers(); couches.cotes.clearLayers(); couches.bats.clearLayers();
     rendre(); etatPanneau('peek');
     map.flyTo([a.lat, a.lon], 19.25, { duration: 1 });
@@ -415,7 +451,7 @@
     const r = S.recherche;
     let a = null;
     if (r && S.origin) { const p = EM.local([[r.lon, r.lat]], S.origin)[0]; if (EM.inPoly(p.x, p.y, b.pts)) a = r; }
-    S.sel = [id]; S.chantierId = null; S.note = ''; S.traj = null; S.debord = Store.reglages().debord;
+    S.sel = [id]; S.chantierId = null; S.note = ''; S.traj = null; S.debord = Store.reglages().debord; S.manuel = null; S.calcul = 'auto'; regle.ref = null; if (couches.manuel) couches.manuel.clearLayers();
     S.etape = 'mesure'; S.maq = { key: 'adresse', statut: 'calcul', modeles: [], etape: 0 };
     if (!a) S.adresse = Object.assign({}, S.adresse, { label: 'Toit touché', cp: '', ville: 'Recherche de son adresse…', proche: false });
     rendre(); dessinerBats(); dessinerMaquette(); etatPanneau('peek');
@@ -493,7 +529,7 @@
       id: S.chantierId || undefined, _nouveau: !S.chantierId,
       label: a.label, ville: a.ville || '', cp: a.cp || '', lon: a.lon, lat: a.lat,
       date: S.chantierId ? (Store.chantier(S.chantierId) || {}).date || new Date().toISOString() : new Date().toISOString(),
-      dev: t.dev, emprise: t.emprise, pente: t.pente, nPans: t.pans.length, lidar: S.metres.every((m) => m.mesureLidar),
+      dev: S.calcul === 'manuel' && totalManuel().n ? totalManuel().reel : t.dev, devAuto: t.dev, calcul: S.calcul, manuel: S.manuel && S.manuel.pans.length ? S.manuel : null, emprise: t.emprise, pente: t.pente, nPans: t.pans.length, lidar: S.metres.every((m) => m.mesureLidar),
       pans: t.pans.map((p) => ({ nom: p.nom, dev: Math.round(p.dev * 10) / 10, pente: p.pente })),
       lineaires: { faitage: t.faitage, aretiers: t.aretiers, noues: t.noues, rives: t.rives, egout: t.egout },
       hEgout: m0 && m0.hEgout, hFaitage: m0 && m0.hFaitage,
@@ -513,9 +549,11 @@
       return { id: r.id || ('h' + i), props: r.props || {}, ring: r.ring, pts, aire: EM.area(pts), c: EM.centroid(pts), label: i === 0 ? 'Bâtiment principal' : 'Bâtiment ' + (i + 1) };
     });
     Object.assign(S, etatVide(), { adresse: { label: c.label, ville: c.ville, cp: c.cp, lon: c.lon, lat: c.lat }, origin: o, bats, sel: bats.map((b) => b.id), debord: c.debord == null ? null : c.debord, note: c.note || '', chantierId: c.id });
+    S.manuel = c.manuel || null; S.calcul = c.calcul || 'auto'; regle.ref = null;
     poserAdresse(S.adresse);
     if (!bats.length) return choisirAdresse(S.adresse);
     map.setView([c.lat, c.lon], 19, { animate: false });
+    dessinerManuel();
     if (EM.releve) EM.releve(bats, o).catch(() => {});
     mesurer();
   }
@@ -544,6 +582,47 @@
     o.insertBefore(f, o.firstChild); o.hidden = false;
     history.pushState({ everest: '3d' }, '', location.hash);
   }
+  /* Vue de la rue : photos Panoramax (libres) prises près de la maison et tournées vers elle,
+     plus un lien vers Google Street View. */
+  async function vueRue() {
+    const b = selection()[0];
+    const cible = b && S.origin ? EM.unlocal([pointInterieur(b.pts)], S.origin)[0] : [S.adresse.lon, S.adresse.lat];
+    const [lon, lat] = cible;
+    const depuis = S.adresse && S.adresse.lon != null ? [S.adresse.lon, S.adresse.lat] : cible;
+    const cap = (a, c) => { const y = Math.sin((c[0] - a[0]) * RAD) * Math.cos(c[1] * RAD), x = Math.cos(a[1] * RAD) * Math.sin(c[1] * RAD) - Math.sin(a[1] * RAD) * Math.cos(c[1] * RAD) * Math.cos((c[0] - a[0]) * RAD); return (Math.atan2(y, x) / RAD + 360) % 360; };
+    const dist = (a, c) => Math.hypot((c[0] - a[0]) * Math.cos(a[1] * RAD), c[1] - a[1]) * RAD * RT;
+    const gsv = 'https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=' + depuis[1].toFixed(6) + ',' + depuis[0].toFixed(6) + (dist(depuis, cible) > 3 ? '&heading=' + Math.round(cap(depuis, cible)) : '');
+    const o = $('#vueRue'), g = $('#rueGalerie');
+    $('#rueGoogle').href = gsv;
+    g.innerHTML = '<p class="muted" style="color:#C9CFD2;padding:20px">Recherche des photos prises depuis la rue…</p>';
+    o.hidden = false; history.pushState({ everest: 'rue' }, '', location.hash);
+    let photos = [];
+    try {
+      const d = 0.0007, r = await fetch('https://api.panoramax.xyz/api/search?limit=80&bbox=' + [lon - d, lat - d, lon + d, lat + d].join(','));
+      const j = await r.json();
+      photos = (j.features || []).map((f) => {
+        const p = f.geometry && f.geometry.coordinates, az = f.properties && f.properties['view:azimuth'];
+        if (!p || az == null || !f.assets) return null;
+        const de = dist(p, cible), vers = cap(p, cible), ecart = Math.abs(((az - vers + 540) % 360) - 180);
+        return { f, de, ecart, score: de + ecart * 0.6 };
+      }).filter((x) => x && x.ecart < 60 && x.de < 75).sort((a, b) => a.score - b.score).slice(0, 8);
+    } catch (e) { photos = []; }
+    if (o.hidden) return;
+    if (!photos.length) {
+      g.innerHTML = '<div class="rue-vide"><p>Pas de photo libre prise de la rue ici.</p><a class="btn btn-primary" href="' + esc(gsv) + '" target="_blank" rel="noopener">Ouvrir Google Street View</a></div>';
+      return;
+    }
+    g.innerHTML = photos.map(({ f, de }) => {
+      const a = f.assets, src = (a.sd || a.thumb || a.hd).href, hd = (a.hd || a.sd).href, pr = f.properties;
+      return '<figure><a href="' + esc(hd) + '" target="_blank" rel="noopener"><img src="' + esc(src) + '" alt="Vue de la rue" loading="lazy"></a>'
+        + '<figcaption>' + esc(String(pr.datetime || '').slice(0, 7).split('-').reverse().join('/')) + ' · à ' + Math.round(de) + ' m · Panoramax' + (pr['geovisio:producer'] ? ', ' + esc(pr['geovisio:producer']) : '') + (pr.license ? ' (' + esc(pr.license) + ')' : '') + '</figcaption></figure>';
+    }).join('');
+  }
+  function fermerRue(depuisRetour) {
+    const o = $('#vueRue'); if (o.hidden) return;
+    o.hidden = true; $('#rueGalerie').innerHTML = '';
+    if (!depuisRetour && history.state && history.state.everest === 'rue') history.back();
+  }
   function fermer3d(depuisRetour) {
     const o = $('#vue3d'); if (o.hidden) return;
     o.hidden = true; const f = $('#vue3dFrame'); if (f) f.remove();
@@ -559,10 +638,12 @@
   }
   function texteFiche() {
     const t = S.tot, reg = Store.reglages();
-    let s = 'EVEREST — ' + S.adresse.label + '\nSurface développée : ' + nf(t.dev, 1) + ' m²\nEmprise au sol : ' + nf(t.emprise, 1) + ' m²\nPente : ' + Math.round(t.pente) + '° (' + Math.round(t.pentePct) + ' %)';
+    const man = totalManuel(), aLaMain = S.calcul === 'manuel' && man.n > 0;
+    let s = 'EVEREST — ' + S.adresse.label + (aLaMain ? '\nSurface retenue (mesurée à la main) : ' + nf(man.reel, 1) + ' m²' : '') + '\nSurface développée' + (aLaMain ? ' (calcul auto 3D)' : '') + ' : ' + nf(t.dev, 1) + ' m²\nEmprise au sol : ' + nf(t.emprise, 1) + ' m²\nPente : ' + Math.round(t.pente) + '° (' + Math.round(t.pentePct) + ' %)';
     if (t.pans.length) s += '\nPans : ' + t.pans.map((p) => p.nom.replace('Pan ', '') + ' ' + nf(p.dev, 1) + ' m²').join(' · ');
     ['faitage', 'aretiers', 'noues', 'rives', 'egout'].forEach((k) => { if (t[k] > 0.5) s += '\n' + NOMS_AR[k] + ' : ' + nf(t[k], 1) + ' m'; });
     if (S.traj && !S.traj.erreur) { const c = EM.cout(S.traj.km, Object.assign({}, reg.vehicule, S.traj.prix ? { prix: S.traj.prix } : {})); s += '\nDéplacement A/R : ' + nf(c.kmAR, 0) + ' km · carburant ' + nf(c.carburant, 2) + ' € · indemnité ' + nf(c.indemnite, 2) + ' €'; }
+    if (man.n) s += '\nMesure à la main : ' + nf(man.reel, 1) + ' m² (' + nf(man.sol, 1) + ' m² à plat) · ' + S.manuel.pans.map((p, i) => 'P' + (i + 1) + ' ' + nf(p.reel, 1) + ' m² à ' + p.pente + '°').join(' · ');
     if (S.note) s += '\nNote : ' + S.note;
     return s;
   }
@@ -577,8 +658,10 @@
     const q = $('#q'), ul = $('#sugg'), clr = $('#qClear');
     let t = null, n = 0, liste = [], idx = -1;
     const fermerS = () => { ul.hidden = true; idx = -1; };
+    // une seule proposition : l'adresse tapée, pas une liste
     const montrer = () => {
-      ul.innerHTML = liste.map((a, i) => '<li role="option" aria-selected="' + (i === idx) + '"><button type="button" data-i="' + i + '"><b>' + esc(a.label.split(/\s\d{5}\s/)[0]) + '</b><small>' + esc([a.cp, a.ville].filter(Boolean).join(' ')) + '</small></button></li>').join('');
+      liste = liste.slice(0, 1); idx = liste.length ? 0 : -1;
+      ul.innerHTML = liste.map((a, i) => '<li role="option" aria-selected="true"><button type="button" data-i="' + i + '">' + ic('pin', 'ic-s') + '<span><b>' + esc(a.label.split(/\s\d{5}\s/)[0]) + '</b><small>' + esc([a.cp, a.ville].filter(Boolean).join(' ')) + '</small></span></button></li>').join('');
       ul.hidden = !liste.length;
     };
     q.addEventListener('input', () => {
@@ -587,8 +670,6 @@
       t = setTimeout(async () => { const k = ++n; try { const r = await EM.adresses(v); if (k === n) { liste = r; idx = -1; montrer(); } } catch (e) {} }, 220);
     });
     q.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' && liste.length) { idx = (idx + 1) % liste.length; montrer(); e.preventDefault(); }
-      if (e.key === 'ArrowUp' && liste.length) { idx = (idx - 1 + liste.length) % liste.length; montrer(); e.preventDefault(); }
       if (e.key === 'Escape') fermerS();
     });
     ul.addEventListener('click', (e) => { const b = e.target.closest('button[data-i]'); if (!b) return; const a = liste[+b.dataset.i]; fermerS(); q.blur(); choisirAdresse(a); });
@@ -603,35 +684,223 @@
     document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.map-search')) fermerS(); });
   }
 
-  /* ================= règle ================= */
+  /* ================= règle : « je mesure moi-même » ================= */
+  /* Sur téléphone, on vise avec la croix au centre (le doigt ne cache rien) puis « ＋ » ;
+     on peut aussi toucher directement la photo. Les points s'accrochent aux coins de la maquette
+     et du bâtiment. Longueurs à plat et sur le toit (hauteurs du relevé laser) ; un tracé fermé
+     donne un pan, avec sa surface à plat et sa surface réelle. */
+  const RAD = Math.PI / 180, RT = 6378137;
   const regle = {
-    actif: false, pts: [],
+    actif: false, pts: [], ref: null, faces: null, apercu: null, accroche: null,
     init() {
       $('#btnRuler').addEventListener('click', () => this.actif ? this.stop() : this.start());
       $('#rulerClose').addEventListener('click', () => this.stop());
-      $('#rulerUndo').addEventListener('click', () => { this.pts.pop(); this.dessiner(); });
-      map.on('click', (e) => { if (!this.actif) return; this.pts.push(e.latlng); this.dessiner(); });
+      $('#rulerUndo').addEventListener('click', () => this.annuler());
+      $('#rulerPan').addEventListener('click', () => this.fermerPan());
+      $('#rulerAdd').addEventListener('click', () => this.ajouter(this.viseur()));
+      $('#rulerPente').addEventListener('change', (e) => { S.pentePerso = Number(e.target.value); this.recalculer(); this.dessiner(); });
+      map.on('click', (e) => { if (this.actif) this.ajouter(this.accrocher(e.latlng)); });
+      map.on('move', () => { if (this.actif && tactile()) this.apercevoir(this.viseur()); });
+      map.on('mousemove', (e) => { if (this.actif && !tactile()) this.apercevoir(this.accrocher(e.latlng)); });
     },
-    start() { this.actif = true; this.pts = []; $('#btnRuler').setAttribute('aria-pressed', 'true'); $('#rulerChip').hidden = false; map.getContainer().style.cursor = 'crosshair'; this.dessiner(); },
-    stop() { if (!this.actif) return; this.actif = false; this.pts = []; couches.regle.clearLayers(); $('#btnRuler').setAttribute('aria-pressed', 'false'); $('#rulerChip').hidden = true; map.getContainer().style.cursor = ''; },
-    dessiner() {
-      couches.regle.clearLayers(); let tot = 0;
-      if (this.pts.length > 1) {
-        L.polyline(this.pts, { color: '#14181B', weight: 7, opacity: 0.6 }).addTo(couches.regle);
-        L.polyline(this.pts, { color: '#FFFFFF', weight: 3, dashArray: '8 6' }).addTo(couches.regle);
+    start() {
+      this.actif = true; this.pts = []; this.faces = null; this.apercu = null;
+      this.ref = this.ref || map.getCenter();
+      if (!S.manuel) S.manuel = { pans: [] };
+      $('#btnRuler').setAttribute('aria-pressed', 'true'); $('#rulerChip').hidden = false;
+      $('#view-devis').classList.add('regle-on');
+      map.getContainer().style.cursor = 'crosshair';
+      const sel = $('#rulerPente'); sel.value = String(this.penteDefaut());
+      this.dessiner(); if (tactile()) this.apercevoir(this.viseur());
+      setTimeout(() => map.invalidateSize({ pan: false }), 60);
+      if (!large()) history.pushState({ everest: 'regle' }, '', location.hash);
+    },
+    stop(depuisRetour) {
+      if (!this.actif) return;
+      if (!depuisRetour && history.state && history.state.everest === 'regle') history.back();
+      this.actif = false; this.pts = []; this.apercu = null;
+      couches.regle.clearLayers(); $('#btnRuler').setAttribute('aria-pressed', 'false'); $('#rulerChip').hidden = true;
+      $('#view-devis').classList.remove('regle-on');
+      map.getContainer().style.cursor = '';
+      dessinerManuel();
+      if (S.etape === 'fiche') { rendre(); etatPanneau(large() ? 'half' : 'resume'); }
+      setTimeout(() => map.invalidateSize({ pan: false }), 60);
+    },
+    penteDefaut() {
+      if (S.pentePerso != null) return S.pentePerso;
+      const p = S.tot && S.tot.pente ? Math.round(S.tot.pente / 5) * 5 : 0;
+      return Math.max(0, Math.min(60, p));
+    },
+    /* repère local en mètres, centré sur la zone mesurée */
+    xy(ll) { const r = this.ref || ll, k = Math.cos(r.lat * RAD) * RT * RAD; return [(ll.lng - r.lng) * k, (ll.lat - r.lat) * RT * RAD]; },
+    /* faces de la maquette en 3D, découpées en triangles : on suit exactement la surface dessinée */
+    lesFaces() {
+      if (this.faces) return this.faces;
+      const out = [];
+      if (S.maq && S.maq.statut === 'ok') S.maq.modeles.forEach((m) => (m && m.faces || []).forEach((f) => {
+        if (!f.z || f.z.length !== f.ll.length || f.ll.length < 3) return;
+        let P = f.ll.map((q, i) => { const [x, y] = this.xy(L.latLng(q[1], q[0])); return [x, y, f.z[i]]; });
+        if (P.length > 3 && Math.hypot(P[0][0] - P[P.length - 1][0], P[0][1] - P[P.length - 1][1]) < 1e-3) P = P.slice(0, -1);
+        trianguler(P).forEach(([a, b, c]) => {
+          const A = P[a], B = P[b], C = P[c];
+          const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+          const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, n = Math.hypot(nx, ny, nz);
+          if (!n || Math.abs(nz) < 1e-9) return;
+          out.push({ T: [A, B, C], nx, ny, nz, c: A, cos: Math.abs(nz) / n, bb: [Math.min(A[0], B[0], C[0]), Math.min(A[1], B[1], C[1]), Math.max(A[0], B[0], C[0]), Math.max(A[1], B[1], C[1])], pan: f.pan });
+        });
+      }));
+      this.faces = out; return out;
+    },
+    face(x, y) {
+      for (const f of this.lesFaces()) {
+        if (x < f.bb[0] - 1e-6 || x > f.bb[2] + 1e-6 || y < f.bb[1] - 1e-6 || y > f.bb[3] + 1e-6) continue;
+        const [A, B, C] = f.T;
+        const d1 = (x - B[0]) * (A[1] - B[1]) - (A[0] - B[0]) * (y - B[1]);
+        const d2 = (x - C[0]) * (B[1] - C[1]) - (B[0] - C[0]) * (y - C[1]);
+        const d3 = (x - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (y - A[1]);
+        if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))) return f;
       }
-      this.pts.forEach((p, i) => {
-        L.marker(p, { interactive: false, icon: L.divIcon({ className: '', iconSize: null, html: '<div class="handle"></div>' }) }).addTo(couches.regle);
-        if (i) {
-          const d = map.distance(this.pts[i - 1], p); tot += d;
-          const mid = L.latLng((p.lat + this.pts[i - 1].lat) / 2, (p.lng + this.pts[i - 1].lng) / 2);
-          L.marker(mid, { interactive: false, icon: L.divIcon({ className: '', iconSize: null, html: '<div class="edge-label" style="--c:#fff;transform:translate(-50%,-50%)">' + nf(d, 2) + ' m</div>' }) }).addTo(couches.regle);
-        }
+      return null;
+    },
+    /* sur une arête, le point tombe entre deux triangles : on regarde à 5 cm autour */
+    faceProche(x, y) { return this.face(x, y) || this.face(x + 0.05, y) || this.face(x - 0.05, y) || this.face(x, y + 0.05) || this.face(x, y - 0.05); },
+    zAu(x, y) { const f = this.faceProche(x, y); return f ? f.c[2] - (f.nx * (x - f.c[0]) + f.ny * (y - f.c[1])) / f.nz : null; },
+    /* longueur d'un segment : à plat, et en suivant la surface du toit quand la maquette existe */
+    longueurs(a, b) {
+      const A = this.xy(a), B = this.xy(b), plat = Math.hypot(B[0] - A[0], B[1] - A[1]);
+      if (!this.lesFaces().length) return { plat, toit: null };
+      const n = Math.max(1, Math.ceil(plat / 0.1)); let toit = 0, vu = 0, zp = this.zAu(A[0], A[1]);
+      for (let i = 1; i <= n; i++) {
+        const x = A[0] + (B[0] - A[0]) * i / n, y = A[1] + (B[1] - A[1]) * i / n, z = this.zAu(x, y), d = plat / n;
+        if (z != null && zp != null) { toit += Math.hypot(d, z - zp); vu += d; } else toit += d;
+        zp = z;
+      }
+      return { plat, toit: vu > plat * 0.5 ? toit : null };
+    },
+    /* surface d'un pan tracé : à plat (exacte) et réelle (pente des faces sous chaque maille de 10 cm) */
+    surfaces(lls) {
+      const P = lls.map((q) => this.xy(q));
+      let sol = 0; P.forEach((a, i) => { const b = P[(i + 1) % P.length]; sol += a[0] * b[1] - b[0] * a[1]; }); sol = Math.abs(sol) / 2;
+      const pente0 = this.penteDefaut(), k0 = 1 / Math.cos(pente0 * RAD);
+      if (!this.lesFaces().length) return { sol, reel: sol * k0, pente: pente0, source: 'saisie' };
+      const xs = P.map((q) => q[0]), ys = P.map((q) => q[1]), g = 0.1;
+      let n = 0, nf = 0, reel = 0;
+      for (let y = Math.min(...ys) + g / 2; y < Math.max(...ys); y += g) for (let x = Math.min(...xs) + g / 2; x < Math.max(...xs); x += g) {
+        let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+        if (!c) continue; n++;
+        const f = this.faceProche(x, y); if (f) { nf++; reel += 1 / f.cos; } else reel += k0;
+      }
+      if (!n) return { sol, reel: sol * k0, pente: pente0, source: 'saisie' };
+      reel *= sol / n; // on recale sur l'aire exacte du tracé
+      return { sol, reel, pente: Math.acos(Math.min(1, sol / reel)) / RAD, source: nf / n > 0.6 ? 'lidar' : 'saisie' };
+    },
+    /* le point visé : centre de la carte, accroché au coin le plus proche */
+    viseur() { const c = map.getSize(); return this.accrocher(map.containerPointToLatLng([c.x / 2, c.y / 2])); },
+    accrocher(ll) {
+      const p = map.latLngToContainerPoint(ll); let best = null, bd = 18;
+      const essayer = (q, nature) => { const c = map.latLngToContainerPoint(q), d = Math.hypot(c.x - p.x, c.y - p.y); if (d < bd) { bd = d; best = { ll: L.latLng(q.lat, q.lng), nature }; } };
+      if (this.pts.length > 2) essayer(this.pts[0], 'debut');
+      if (S.maq && S.maq.statut === 'ok') S.maq.modeles.forEach((m) => (m && m.faces || []).forEach((f) => f.ll.forEach((q) => essayer(L.latLng(q[1], q[0]), 'coin'))));
+      if (S.origin) S.bats.forEach((b) => EM.unlocal(b.pts, S.origin).forEach((q) => essayer(L.latLng(q[1], q[0]), 'mur')));
+      this.accroche = best;
+      return best ? best.ll : ll;
+    },
+    ajouter(ll) {
+      if (!ll) return;
+      if (!this.ref) this.ref = ll;
+      if (this.accroche && this.accroche.nature === 'debut' && this.pts.length > 2) { this.fermerPan(); return; }
+      this.pts.push(ll); if (navigator.vibrate) navigator.vibrate(8);
+      this.dessiner(); if (tactile()) this.apercevoir(this.viseur());
+    },
+    annuler() {
+      if (this.pts.length) this.pts.pop();
+      else if (S.manuel && S.manuel.pans.length) { S.manuel.pans.pop(); if (S.etape === 'fiche' && large()) rendre(); }
+      this.dessiner();
+    },
+    fermerPan() {
+      if (this.pts.length < 3) { toast('Pose au moins 3 points pour fermer un pan'); return; }
+      const su = this.surfaces(this.pts);
+      S.manuel.pans.push(Object.assign({ pts: this.pts.map((q) => [Math.round(q.lat * 1e7) / 1e7, Math.round(q.lng * 1e7) / 1e7]) }, arrondirSu(su)));
+      if (S.chantierId) Store.majChantier(S.chantierId, { manuel: S.manuel });
+      this.pts = []; this.apercu = null; this.dessiner();
+      if (S.etape === 'fiche' && large()) rendre(); // sur ordinateur, le panneau reste visible : il suit
+      toast('Pan ' + S.manuel.pans.length + ' : ' + nf(su.reel, 1) + ' m²');
+    },
+    recalculer() {
+      if (!S.manuel) return;
+      S.manuel.pans = S.manuel.pans.map((p) => Object.assign({}, p, arrondirSu(this.surfaces(p.pts.map((q) => L.latLng(q[0], q[1]))))));
+    },
+    apercevoir(ll) { this.apercu = ll; this.dessiner(true); },
+    dessiner(leger) {
+      couches.regle.clearLayers();
+      const pts = this.pts.slice(), ap = this.apercu && this.pts.length ? this.apercu : null;
+      const tous = ap ? pts.concat([ap]) : pts;
+      if (tous.length > 1) {
+        L.polyline(tous, { color: '#14181B', weight: 7, opacity: 0.55, interactive: false }).addTo(couches.regle);
+        L.polyline(tous, { color: '#FFFFFF', weight: 3, dashArray: '8 6', interactive: false }).addTo(couches.regle);
+      }
+      let plat = 0, toit = 0, toitOk = true;
+      tous.forEach((p, i) => {
+        if (i < pts.length) L.marker(p, { interactive: false, icon: L.divIcon({ className: '', iconSize: null, html: '<div class="handle' + (i === 0 && pts.length > 2 ? ' handle-debut' : '') + '"></div>' }) }).addTo(couches.regle);
+        if (!i) return;
+        const l = this.longueurs(tous[i - 1], p); plat += l.plat; if (l.toit == null) toitOk = false; else toit += l.toit;
+        if (l.plat < 0.05) return;
+        const mid = L.latLng((p.lat + tous[i - 1].lat) / 2, (p.lng + tous[i - 1].lng) / 2);
+        const txt = l.toit != null && Math.abs(l.toit - l.plat) > 0.05 ? nf(l.toit, 2) + ' m <small>(' + nf(l.plat, 2) + ' à plat)</small>' : nf(l.plat, 2) + ' m';
+        L.marker(mid, { interactive: false, icon: L.divIcon({ className: '', iconSize: null, html: '<div class="edge-label" style="--c:#fff;transform:translate(-50%,-50%)">' + txt + '</div>' }) }).addTo(couches.regle);
       });
-      $('#rulerLen').textContent = nf(tot, 2) + ' m';
-      $('#rulerHint').textContent = this.pts.length < 2 ? 'Touche la photo pour poser des points' : this.pts.length + ' points';
+      if (!leger) dessinerManuel(true);
+      const aFaces = this.lesFaces().length;
+      $('#rulerLen').textContent = tous.length > 1 ? (aFaces && toitOk ? nf(toit, 2) + ' m' : nf(plat, 2) + ' m') : (S.manuel && S.manuel.pans.length ? nf(totalManuel().reel, 1) + ' m²' : '0,00 m');
+      const pans = S.manuel ? S.manuel.pans.length : 0;
+      $('#rulerHint').textContent = tous.length > 1
+        ? (aFaces && toitOk ? 'sur le toit · ' + nf(plat, 2) + ' m à plat' : 'à plat') + (pts.length > 2 ? ' · touche le 1er point pour fermer le pan' : '')
+        : (pans ? pans + ' pan' + (pans > 1 ? 's' : '') + ' mesuré' + (pans > 1 ? 's' : '') + ' · ' : '') + (tactile() ? 'Vise avec la croix puis ＋, ou touche la photo' : 'Clique sur la photo pour poser des points');
+      $('#rulerPan').disabled = pts.length < 3;
+      $('#rulerPenteWrap').hidden = !!aFaces;
+      $('#rulerCross').classList.toggle('accroche', !!(this.accroche && tactile()));
     }
   };
+  const tactile = () => window.matchMedia('(pointer: coarse)').matches;
+  /* découpe d'un polygone simple en triangles (oreilles), pour les faces de la maquette */
+  function trianguler(P) {
+    const n = P.length; if (n < 3) return [];
+    let idx = [...Array(n).keys()], a2 = 0;
+    for (let i = 0; i < n; i++) { const p = P[i], q = P[(i + 1) % n]; a2 += p[0] * q[1] - q[0] * p[1]; }
+    if (a2 < 0) idx.reverse();
+    const cr = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const dans = (p, a, b, c) => cr(a, b, p) >= -1e-9 && cr(b, c, p) >= -1e-9 && cr(c, a, p) >= -1e-9;
+    const tris = [];
+    for (let garde = 0; idx.length > 3 && garde < 400; garde++) {
+      let coupe = false;
+      for (let i = 0; i < idx.length; i++) {
+        const a = idx[(i + idx.length - 1) % idx.length], b = idx[i], c = idx[(i + 1) % idx.length];
+        if (cr(P[a], P[b], P[c]) <= 1e-9) continue;
+        if (idx.some((k) => k !== a && k !== b && k !== c && dans(P[k], P[a], P[b], P[c]))) continue;
+        tris.push([a, b, c]); idx.splice(i, 1); coupe = true; break;
+      }
+      if (!coupe) break;
+    }
+    if (idx.length === 3) tris.push(idx.slice());
+    return tris;
+  }
+  const arrondirSu = (su) => ({ sol: Math.round(su.sol * 10) / 10, reel: Math.round(su.reel * 10) / 10, pente: Math.round(su.pente), source: su.source });
+  function totalManuel() {
+    const p = (S.manuel && S.manuel.pans) || [];
+    return { sol: p.reduce((s, q) => s + q.sol, 0), reel: p.reduce((s, q) => s + q.reel, 0), n: p.length };
+  }
+  /* les pans tracés à la main restent sur la carte avec leur surface */
+  function dessinerManuel(garder) {
+    if (!couches.manuel) couches.manuel = L.layerGroup().addTo(map);
+    couches.manuel.clearLayers();
+    ((S.manuel && S.manuel.pans) || []).forEach((p, i) => {
+      const ll = p.pts.map((q) => L.latLng(q[0], q[1]));
+      L.polygon(ll, { color: '#FF7A3D', weight: 2.5, fillColor: '#FF7A3D', fillOpacity: 0.22, interactive: false }).addTo(couches.manuel);
+      const c = L.polygon(ll).getBounds().getCenter();
+      L.marker(c, { interactive: false, icon: L.divIcon({ className: '', iconSize: null, html: '<div class="edge-label" style="--c:#FF7A3D;transform:translate(-50%,-50%)">P' + (i + 1) + ' · ' + nf(p.reel, 1) + ' m²</div>' }) }).addTo(couches.manuel);
+    });
+  }
+
 
   /* ================= position ================= */
   let posM = null;
@@ -658,6 +927,7 @@
         initCarte(); initPanneau(); initRecherche();
         $('#btnLocate').addEventListener('click', localiser);
         $('#vue3dFermer').addEventListener('click', () => fermer3d());
+        $('#rueFermer').addEventListener('click', () => fermerRue());
         $('#btnZoomIn').addEventListener('click', () => map.zoomIn());
         $('#btnZoomOut').addEventListener('click', () => map.zoomOut());
         rendre();
@@ -668,5 +938,5 @@
     },
     quitter() { regle.stop(); }
   });
-  window.Metre = { ouvrirChantier, etat: () => S, carte: () => map };
+  window.Metre = { ouvrirChantier, etat: () => S, carte: () => map, regle };
 })();
