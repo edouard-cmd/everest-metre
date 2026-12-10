@@ -215,7 +215,7 @@
       // avance vers l'étape atteinte, et continue doucement d'avancer entre deux étapes
       const derive = Math.min(0.09, (Date.now() - prog.maj) / 1000 * 0.012);
       const vise = prog.cible >= 1 ? 1 : Math.min(0.97, prog.cible + derive);
-      prog.p += (vise - prog.p) * 0.18;
+      prog.p = Math.max(prog.p, prog.p + (vise - prog.p) * 0.18); // ne recule jamais
       const pct = $('#chargePct'), arc = $('#chargeArc'), lib = $('#chargeLib');
       if (pct) { const v = Math.round(prog.p * 100); pct.textContent = v + ' %'; arc.setAttribute('stroke-dasharray', Math.max(4, v) + ' 100'); lib.textContent = libelleProg(prog.p); }
       if (prog.cible >= 1 && prog.p > 0.995) { clearInterval(prog.timer); prog.timer = null; }
