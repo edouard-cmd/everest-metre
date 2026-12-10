@@ -187,9 +187,7 @@
       + (ch.length ? '<div class="section"><span class="eyebrow">Derniers chantiers</span><div class="list">' + ch.map((c) =>
         '<button class="pan-row" style="width:100%;border-left:0;border-right:0;border-top:0;background:none;text-align:left" data-act="rouvrir" data-id="' + esc(c.id) + '"><b>' + esc(c.label.split(/\s\d{5}\s/)[0]) + '<br><small class="muted" style="font-weight:600">' + esc(c.ville || '') + ' · ' + UI.dateCourte(c.date) + '</small></b><span class="num">' + (c.dev ? nf(c.dev, 0) + ' m²' : '') + '</span></button>').join('') + '</div><a class="btn btn-ghost btn-sm" href="#/chantiers" style="margin-top:6px">Tous les chantiers ' + ic('chev-r', 'ic-s') + '</a></div>' : '');
   }
-  function vueRecherche() {
-    return entete() + '<div class="steps"><div class="step" data-s="run"><i></i>Recherche du bâtiment au cadastre IGN</div></div>';
-  }
+  function vueRecherche() { return entete() + vueChargement(); }
   function vueErreur() {
     return entete() + '<div class="note note-warn" style="margin-top:12px">' + esc(S.erreur || 'Les données IGN ne répondent pas.') + '</div>'
       + '<button class="btn btn-dark btn-block" style="margin-top:12px" data-act="reessayer">Réessayer</button>';
@@ -197,20 +195,31 @@
   function vueNocov() {
     return entete() + '<div class="note" style="margin-top:12px">Aucun bâtiment trouvé à cet endroit. Approche la carte et fais un appui long sur le toit voulu.</div>';
   }
+  /* Aucun toit trouvé d'office, ou « Autre toit » : pas de liste, les bâtiments sont entourés sur la photo. */
   function vueChoix() {
-    return entete()
-      + '<p style="margin:12px 0 0;font-weight:600">Quels toits mesurer ? <span class="muted" style="font-weight:500">Coche-les, puis mesure.</span></p>'
-      + '<div class="bat-list">' + S.bats.map((b) => {
-        const on = S.sel.indexOf(b.id) >= 0;
-        return '<button class="bat" aria-pressed="' + on + '" data-act="bat" data-id="' + esc(b.id) + '"><span class="tick">' + (on ? ic('check', 'ic-s') : '') + '</span><span class="grow"><b>' + esc(b.label) + '</b><small>' + nf(b.aire, 0) + ' m² au sol' + (b.props && b.props.usage_1 ? ' · ' + esc(b.props.usage_1.toLowerCase()) : '') + '</small></span></button>';
-      }).join('') + '</div>'
-      + '<button class="btn btn-primary btn-block btn-colle" data-act="mesurer"' + (S.sel.length ? '' : ' disabled') + '>Mesurer ' + (S.sel.length > 1 ? 'les ' + S.sel.length + ' toits' : 'ce toit') + '</button>';
+    return entete() + '<div class="peek-hint">' + ic('roof') + '<div><b>Touche le toit à mesurer</b><span>Les bâtiments autour de l\'adresse sont entourés sur la photo.</span></div></div>';
   }
-  function vueMesure() {
-    const st = S.maq ? S.maq.etape || 1 : 1;
-    const l = ['Contour du bâtiment (cadastre IGN)', 'Nuage de points LiDAR HD de l\'IGN', 'Pans, pentes et arêtes', 'Débords de toit'];
-    return entete() + '<div class="steps">' + l.map((t, i) => '<div class="step" data-s="' + (i < st ? 'done' : i === st ? 'run' : '') + '"><i>' + (i < st ? '✓' : i + 1) + '</i>' + t + '</div>').join('') + '</div>'
-      + '<p class="muted" style="font-size:14px;margin:0">La première mesure du jour prend une quinzaine de secondes, le temps de charger le relevé laser.</p>';
+  function vueMesure() { return entete() + vueChargement(); }
+  /* Chargement : un anneau qui tourne et un pourcentage qui avance tout le temps, avec l'étape en cours */
+  function vueChargement() {
+    const p = Math.round((prog.p || 0) * 100);
+    return '<div class="charge"><svg class="charge-anneau" viewBox="0 0 64 64" aria-hidden="true"><circle class="fond" cx="32" cy="32" r="27"/><circle class="arc" id="chargeArc" cx="32" cy="32" r="27" pathLength="100" stroke-dasharray="' + Math.max(4, p) + ' 100"/></svg>'
+      + '<div class="charge-txt"><b id="chargePct">' + p + ' %</b><span id="chargeLib">' + libelleProg(prog.p) + '</span><small>La première mesure du jour prend une quinzaine de secondes.</small></div></div>';
+  }
+  const libelleProg = (p) => p < 0.12 ? 'Recherche du bâtiment au cadastre IGN' : p < 0.22 ? 'Préparation du relevé laser' : p < 0.76 ? 'Téléchargement du relevé laser IGN' : 'Calcul des pans, pentes et arêtes';
+  const prog = { p: 0, cible: 0, maj: 0, timer: null };
+  function progres(cible) {
+    if (cible <= 0) { prog.p = 0; prog.cible = 0; }
+    prog.cible = Math.max(prog.cible, Math.min(1, cible)); prog.maj = Date.now();
+    if (!prog.timer) prog.timer = setInterval(() => {
+      // avance vers l'étape atteinte, et continue doucement d'avancer entre deux étapes
+      const derive = Math.min(0.09, (Date.now() - prog.maj) / 1000 * 0.012);
+      const vise = prog.cible >= 1 ? 1 : Math.min(0.97, prog.cible + derive);
+      prog.p += (vise - prog.p) * 0.18;
+      const pct = $('#chargePct'), arc = $('#chargeArc'), lib = $('#chargeLib');
+      if (pct) { const v = Math.round(prog.p * 100); pct.textContent = v + ' %'; arc.setAttribute('stroke-dasharray', Math.max(4, v) + ' 100'); lib.textContent = libelleProg(prog.p); }
+      if (prog.cible >= 1 && prog.p > 0.995) { clearInterval(prog.timer); prog.timer = null; }
+    }, 120);
   }
 
   function vueFiche() {
@@ -229,23 +238,29 @@
       + '<p class="astuce">Pas le bon toit ? Touche le bon sur la photo.</p>'
       + '<div class="resume-btns"><button class="btn btn-primary" data-act="detail">Voir le détail' + ic('chev-r', 'ic-s rot-haut') + '</button><button class="btn" data-act="3d">' + ic('cube') + '3D</button></div>';
     h += '<div class="detail">';
+    // 1. la surface (auto 3D ou ma mesure) et le choix du calcul
     if (aLaMain) h += '<div class="hero"><span class="eyebrow">Surface mesurée à la main</span>'
       + '<div class="big"><span class="num">' + nf(man.reel, 1) + '</span><span>m²</span></div>'
       + '<p>' + man.n + ' pan' + (man.n > 1 ? 's' : '') + ' tracé' + (man.n > 1 ? 's' : '') + ' sur la photo, ' + nf(man.sol, 1) + ' m² à plat. Calcul auto 3D : ' + nf(t.dev, 1) + ' m².</p></div>';
     else h += '<div class="hero' + (lidar ? '' : ' estim') + '"><span class="eyebrow">Surface de toiture développée</span>'
       + '<div class="big"><span class="num">' + nf(t.dev, 1) + '</span><span>m²</span></div>'
       + '<p>' + (lidar ? 'Mesurée pan par pan dans le relevé laser IGN' + (m0.dateLidar ? ' (' + esc(String(m0.dateLidar).slice(0, 4)) + ')' : '') + ', débords compris.' : 'Estimée sur le contour et la hauteur du bâtiment : le relevé laser ne couvre pas encore ce toit. À vérifier sur place.') + '</p></div>';
-    h += '<div class="section"><span class="eyebrow">Surface retenue pour le devis</span>' + choixCalcul + '</div>';
-    h += vueMaMesure(man);
+    h += '<div class="section">' + choixCalcul + '</div>';
+    // 2. les chiffres clés
     h += '<div class="stats">'
       + '<div class="stat"><small>Pente moyenne</small><span class="num">' + Math.round(t.pente) + '°</span><small style="text-transform:none;letter-spacing:0">' + Math.round(t.pentePct) + ' %</small></div>'
       + '<div class="stat"><small>Emprise au sol</small><span class="num">' + nf(t.emprise, 0) + ' m²</span><small style="text-transform:none;letter-spacing:0">débords compris</small></div>'
       + (m0.hEgout ? '<div class="stat"><small>Hauteur égout</small><span class="num">' + nf(m0.hEgout, 1) + ' m</span></div><div class="stat"><small>Hauteur faîtage</small><span class="num">' + nf(m0.hFaitage, 1) + ' m</span></div>' : '')
       + '</div>';
-    // débords
-    h += '<div class="section"><span class="eyebrow">Débords de toit</span><div class="seg" role="group" aria-label="Débords">'
-      + [['mesure', lidar ? 'Mesurés' + (deb != null && S.debord == null ? ' · ' + nf(deb * 100, 0) + ' cm' : '') : 'Auto'], [0, 'Aucun'], [0.3, '30 cm'], [0.5, '50 cm']].map(([v, lab]) =>
-        '<button data-act="debord" data-v="' + v + '" aria-pressed="' + ((v === 'mesure' && S.debord == null) || v === S.debord) + '">' + lab + '</button>').join('') + '</div></div>';
+    // 3. les options
+    h += '<div class="more">'
+      + '<button class="tool" data-act="3d">' + ic('cube') + '3D</button>'
+      + '<button class="tool" data-act="rue">' + ic('eye') + 'Vue de la rue</button>'
+      + '<button class="tool" data-act="regle">' + ic('ruler') + 'Mesurer</button>'
+      + '<button class="tool" data-act="route">' + ic('route') + 'Itinéraire</button>'
+      + '<button class="tool" data-act="partager">' + ic('share') + 'Partager</button>'
+      + '<button class="tool" data-act="autre">' + ic('edit') + 'Autre toit</button></div>';
+    // 4. le détail : pans et longueurs
     // pans
     if (t.pans.length) {
       h += '<div class="section"><span class="eyebrow">' + t.pans.length + ' pan' + (t.pans.length > 1 ? 's' : '') + '</span><ul class="list">'
@@ -257,6 +272,12 @@
       h += '<div class="section"><span class="eyebrow">Longueurs</span><ul class="list">'
         + lin.map((k) => '<li class="pan-row"><i class="sw" style="background:' + COUL_AR[k] + ';height:4px;border-radius:2px"></i><b>' + NOMS_AR[k] + '</b><span class="num">' + nf(t[k], 1) + ' m</span></li>').join('') + '</ul></div>';
     }
+    // 5. ma mesure, débords, trajet, note
+    h += vueMaMesure(man);
+    // débords
+    h += '<div class="section"><span class="eyebrow">Débords de toit</span><div class="seg" role="group" aria-label="Débords">'
+      + [['mesure', lidar ? 'Mesurés' + (deb != null && S.debord == null ? ' · ' + nf(deb * 100, 0) + ' cm' : '') : 'Auto'], [0, 'Aucun'], [0.3, '30 cm'], [0.5, '50 cm']].map(([v, lab]) =>
+        '<button data-act="debord" data-v="' + v + '" aria-pressed="' + ((v === 'mesure' && S.debord == null) || v === S.debord) + '">' + lab + '</button>').join('') + '</div></div>';
     // alertes
     const al = [].concat(...S.metres.map((m) => m.alertes || []));
     if (al.length) h += '<div class="note note-warn section">' + al.map(esc).join('<br>') + '</div>';
@@ -276,14 +297,6 @@
     h += '</div>';
     // note
     h += '<label class="field section"><span>Note de chantier</span><textarea id="ficheNote" rows="3" placeholder="Accès, état de la couverture, matériaux…">' + esc(S.note) + '</textarea></label>';
-    // outils
-    h += '<div class="more">'
-      + '<button class="tool" data-act="3d">' + ic('cube') + '3D</button>'
-      + '<button class="tool" data-act="rue">' + ic('eye') + 'Vue de la rue</button>'
-      + '<button class="tool" data-act="regle">' + ic('ruler') + 'Mesurer</button>'
-      + '<button class="tool" data-act="route">' + ic('route') + 'Itinéraire</button>'
-      + '<button class="tool" data-act="partager">' + ic('share') + 'Partager</button>'
-      + '<button class="tool" data-act="autre">' + ic('edit') + 'Plusieurs toits</button></div>';
     h += '<div class="actions"><button class="btn btn-primary" data-act="enregistrer">' + ic(S.chantierId ? 'check' : 'save') + (S.chantierId ? 'Enregistré' : 'Enregistrer') + '</button>'
       + '<button class="btn" data-act="copier">' + ic('copy') + 'Copier le métré</button></div>';
     h += '</div>';
@@ -321,7 +334,7 @@
     if (a === 'reessayer') return S.adresse && choisirAdresse(S.adresse);
     if (a === 'rouvrir') return ouvrirChantier(el.dataset.id);
     if (a === 'debord') { const v = el.dataset.v; S.debord = v === 'mesure' ? null : Number(v); calculer(); rendre(); dessinerMaquette(); return; }
-    if (a === 'autre') { if (history.state && history.state.everest === 'detail') history.back(); S.etape = 'choix'; S.maq = null; S.chantierId = null; rendre(); dessinerBats(); dessinerMaquette(); etatPanneau('half'); cadrer([].concat(...S.bats.map((b) => b.pts))); return; }
+    if (a === 'autre') { if (history.state && history.state.everest === 'detail') history.back(); S.etape = 'choix'; S.sel = []; S.maq = null; S.chantierId = null; rendre(); dessinerBats(); dessinerMaquette(); etatPanneau(large() ? 'half' : 'resume'); cadrer([].concat(...S.bats.map((b) => b.pts))); return; }
     if (a === '3d') return voir3d();
     if (a === 'rue') return vueRue();
     if (a === 'calcul') {
@@ -376,16 +389,17 @@
   async function choisirAdresse(a, forcerPt) {
     regle.stop();
     Object.assign(S, etatVide(), { adresse: a, recherche: a, etape: 'recherche' });
+    progres(0); progres(0.08);
     if (couches.manuel) couches.manuel.clearLayers(); regle.ref = null;
     poserAdresse(a); couches.maq.clearLayers(); couches.cotes.clearLayers(); couches.bats.clearLayers();
-    rendre(); etatPanneau('peek');
+    rendre(); etatPanneau(large() ? 'half' : 'resume');
     map.flyTo([a.lat, a.lon], 19.25, { duration: 1 });
     let data = null;
     try { data = await EM.batiments(a.lon, a.lat, 48); }
     catch (e) { console.warn(e); S.etape = 'erreur'; S.erreur = 'Le cadastre IGN ne répond pas. Vérifie le réseau puis réessaie.'; rendre(); return; }
     if (S.adresse !== a) return;
     if (!data || !data.batiments.length) { S.etape = 'nocov'; S.origin = { lon: a.lon, lat: a.lat }; rendre(); return; }
-    S.origin = data.origin; S.bats = data.batiments;
+    S.origin = data.origin; S.bats = data.batiments; progres(0.12);
     let cible = null;
     if (forcerPt) {
       const p = EM.local([[forcerPt.lng, forcerPt.lat]], S.origin)[0];
@@ -397,8 +411,8 @@
       if (forcerPt) { const a2 = await adresseDuBat(cible); if (S.recherche !== a) return; if (a2) { S.adresse = a2; S.recherche = a2; poserAdresse(a2); } }
       return mesurer();
     }
-    S.sel = [S.bats[0].id]; S.etape = 'choix';
-    rendre(); dessinerBats(); etatPanneau('half');
+    S.sel = []; S.etape = 'choix'; progres(1);
+    rendre(); dessinerBats(); etatPanneau(large() ? 'half' : 'resume');
     cadrer([].concat(...S.bats.slice(0, 4).map((b) => b.pts)));
   }
   async function releverIci(latlng) {
@@ -491,11 +505,12 @@
     trajet();
     const ids = S.sel;
     const voisins = S.bats.filter((b) => ids.indexOf(b.id) < 0).map((b) => EM.unlocal(b.pts, S.origin));
-    const tic = setInterval(() => { if (S.maq && S.maq.key === key && S.maq.statut === 'calcul' && S.maq.etape < 3) { S.maq.etape++; if (S.etape === 'mesure') rendre(); } }, 2600);
+    if (prog.cible >= 1) progres(0);
+    progres(0.14);
     let r = null;
-    try { r = (window.EVM && window.EV3) ? await EVM.maquettes(anneaux, voisins) : null; }
+    try { r = (window.EVM && window.EV3) ? await EVM.maquettes(anneaux, voisins, (x) => { if (S.maq && S.maq.key === key) progres(0.12 + 0.87 * x); }) : null; }
     catch (e) { console.warn('[maquette]', e); r = null; }
-    clearInterval(tic);
+    progres(1);
     if (!S.maq || S.maq.key !== key) return;
     const modeles = (r && r.modeles) || [];
     S.maq = { key, statut: modeles.some(Boolean) ? 'ok' : 'vide', modeles };
