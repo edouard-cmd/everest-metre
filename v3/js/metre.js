@@ -199,12 +199,12 @@
   }
   function vueChoix() {
     return entete()
-      + '<p style="margin:12px 0 0;font-weight:600">Quel toit mesurer ? <span class="muted" style="font-weight:500">Touche-le sur la photo, ou coche-les ici pour en mesurer plusieurs.</span></p>'
+      + '<p style="margin:12px 0 0;font-weight:600">Quels toits mesurer ? <span class="muted" style="font-weight:500">Coche-les, puis mesure.</span></p>'
       + '<div class="bat-list">' + S.bats.map((b) => {
         const on = S.sel.indexOf(b.id) >= 0;
         return '<button class="bat" aria-pressed="' + on + '" data-act="bat" data-id="' + esc(b.id) + '"><span class="tick">' + (on ? ic('check', 'ic-s') : '') + '</span><span class="grow"><b>' + esc(b.label) + '</b><small>' + nf(b.aire, 0) + ' m² au sol' + (b.props && b.props.usage_1 ? ' · ' + esc(b.props.usage_1.toLowerCase()) : '') + '</small></span></button>';
       }).join('') + '</div>'
-      + '<button class="btn btn-primary btn-block" data-act="mesurer"' + (S.sel.length ? '' : ' disabled') + '>Mesurer ' + (S.sel.length > 1 ? 'les ' + S.sel.length + ' toits' : 'ce toit') + '</button>';
+      + '<button class="btn btn-primary btn-block btn-colle" data-act="mesurer"' + (S.sel.length ? '' : ' disabled') + '>Mesurer ' + (S.sel.length > 1 ? 'les ' + S.sel.length + ' toits' : 'ce toit') + '</button>';
   }
   function vueMesure() {
     const st = S.maq ? S.maq.etape || 1 : 1;
@@ -226,6 +226,7 @@
       + '<p>' + (aLaMain ? 'mesuré à la main · ' + man.n + ' pan' + (man.n > 1 ? 's' : '') + ' · ' + nf(man.sol, 0) + ' m² à plat · auto 3D ' + nf(t.dev, 1) + ' m²'
         : [Math.round(t.pente) + '° de pente', t.pans.length ? t.pans.length + ' pan' + (t.pans.length > 1 ? 's' : '') : '', nf(t.emprise, 0) + ' m² au sol'].filter(Boolean).join(' · ') + (lidar ? '' : ' · <b>estimation</b>') + (man.n ? ' · à la main ' + nf(man.reel, 1) + ' m²' : '')) + '</p></div></div>'
       + choixCalcul.replace('seg seg-calcul', 'seg seg-calcul seg-resume')
+      + '<p class="astuce">Pas le bon toit ? Touche le bon sur la photo.</p>'
       + '<div class="resume-btns"><button class="btn btn-primary" data-act="detail">Voir le détail' + ic('chev-r', 'ic-s rot-haut') + '</button><button class="btn" data-act="3d">' + ic('cube') + '3D</button></div>';
     h += '<div class="detail">';
     if (aLaMain) h += '<div class="hero"><span class="eyebrow">Surface mesurée à la main</span>'
@@ -282,7 +283,7 @@
       + '<button class="tool" data-act="regle">' + ic('ruler') + 'Mesurer</button>'
       + '<button class="tool" data-act="route">' + ic('route') + 'Itinéraire</button>'
       + '<button class="tool" data-act="partager">' + ic('share') + 'Partager</button>'
-      + '<button class="tool" data-act="autre">' + ic('edit') + 'Autre toit</button></div>';
+      + '<button class="tool" data-act="autre">' + ic('edit') + 'Plusieurs toits</button></div>';
     h += '<div class="actions"><button class="btn btn-primary" data-act="enregistrer">' + ic(S.chantierId ? 'check' : 'save') + (S.chantierId ? 'Enregistré' : 'Enregistrer') + '</button>'
       + '<button class="btn" data-act="copier">' + ic('copy') + 'Copier le métré</button></div>';
     h += '</div>';
@@ -390,7 +391,7 @@
       const p = EM.local([[forcerPt.lng, forcerPt.lat]], S.origin)[0];
       cible = S.bats.find((b) => EM.inPoly(p.x, p.y, b.pts));
       if (!cible) { let d0 = 1e9; S.bats.forEach((b) => { const d = Math.hypot(b.c.x - p.x, b.c.y - p.y); if (d < d0) { d0 = d; cible = b; } }); if (d0 > 30) cible = null; }
-    } else if (S.bats[0].contient) cible = S.bats[0];
+    } else cible = S.bats[0].contient ? S.bats[0] : batDeLAdresse(a);
     if (cible) {
       S.sel = [cible.id];
       if (forcerPt) { const a2 = await adresseDuBat(cible); if (S.recherche !== a) return; if (a2) { S.adresse = a2; S.recherche = a2; poserAdresse(a2); } }
@@ -407,6 +408,21 @@
     choisirAdresse(a, latlng);
   }
 
+  /* Le toit de l'adresse : celui qui contient le point adresse, sinon le plus proche de ce point
+     (avec une petite préférence pour la maison plutôt que l'abri de jardin). On le mesure tout de suite :
+     si ce n'est pas le bon, on touche le bon sur la photo. */
+  function batDeLAdresse(a) {
+    if (!S.origin || !S.bats.length) return null;
+    const p = EM.local([[a.lon, a.lat]], S.origin)[0];
+    let best = null, bs = Infinity;
+    S.bats.forEach((b) => {
+      const d = EM.inPoly(p.x, p.y, b.pts) ? 0 : distBord(b.pts, p.x, p.y);
+      if (d > 30) return;
+      const sc = d - Math.min(b.aire || 0, 200) * 0.02;
+      if (sc < bs) { bs = sc; best = b; }
+    });
+    return best;
+  }
   /* Adresse d'un bâtiment : le point adresse posé dans son emprise, sinon le plus proche de ses murs
      (et pas l'adresse tapée dans la recherche quand on a touché la maison d'à côté). */
   function distBord(pts, x, y) {
@@ -454,7 +470,7 @@
     S.sel = [id]; S.chantierId = null; S.note = ''; S.traj = null; S.debord = Store.reglages().debord; S.manuel = null; S.calcul = 'auto'; regle.ref = null; if (couches.manuel) couches.manuel.clearLayers();
     S.etape = 'mesure'; S.maq = { key: 'adresse', statut: 'calcul', modeles: [], etape: 0 };
     if (!a) S.adresse = Object.assign({}, S.adresse, { label: 'Toit touché', cp: '', ville: 'Recherche de son adresse…', proche: false });
-    rendre(); dessinerBats(); dessinerMaquette(); etatPanneau('peek');
+    rendre(); dessinerBats(); dessinerMaquette(); etatPanneau(large() ? 'half' : 'resume');
     if (!a) { const q = EM.unlocal([pointInterieur(b.pts)], S.origin)[0]; a = (await adresseDuBat(b)) || { label: 'Toit sans adresse connue', cp: '', ville: (S.adresse && S.adresse.ville) || '', lon: q[0], lat: q[1] }; }
     if (S.sel[0] !== id) return;
     S.adresse = a; poserAdresse(a);
@@ -470,7 +486,7 @@
     S.etape = 'mesure'; S.chantierId = S.chantierId || null;
     const { anneaux, key } = cleMaq();
     S.maq = { key, statut: 'calcul', modeles: [], etape: 1 };
-    rendre(); dessinerBats(); etatPanneau('peek');
+    rendre(); dessinerBats(); etatPanneau(large() ? 'half' : 'resume');
     cadrer([].concat(...selection().map((b) => b.pts)));
     trajet();
     const ids = S.sel;
@@ -612,10 +628,34 @@
       g.innerHTML = '<div class="rue-vide"><p>Pas de photo libre prise de la rue ici.</p><a class="btn btn-primary" href="' + esc(gsv) + '" target="_blank" rel="noopener">Ouvrir Google Street View</a></div>';
       return;
     }
+    // la maison sur chaque photo : un repère à l'endroit où elle doit apparaître, et un petit plan
+    // (maison en orange, appareil et champ de vue) pour lever le doute
+    const maison = b && S.origin ? EM.unlocal(b.pts, S.origin) : null;
+    const plan = (p, az, fov) => {
+      const k = Math.cos(lat * RAD) * RT * RAD, m = (q) => [(q[0] - lon) * k, (q[1] - lat) * RT * RAD];
+      const cam = m(p), poly = maison ? maison.map(m) : [[0, 0]];
+      const tous = poly.concat([cam]), xs = tous.map((q) => q[0]), ys = tous.map((q) => q[1]);
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      const e = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), 12) * 1.35, sc = 104 / e;
+      const v = (q) => [(60 + (q[0] - cx) * sc).toFixed(1), (60 - (q[1] - cy) * sc).toFixed(1)];
+      const [ox, oy] = v(cam), L0 = Math.hypot(cam[0], cam[1]) * 1.4 + 6;
+      const bout = (ang) => v([cam[0] + Math.sin(ang * RAD) * L0, cam[1] + Math.cos(ang * RAD) * L0]);
+      const [ax, ay] = bout(az - fov / 2), [bx, by] = bout(az + fov / 2);
+      return '<svg class="rue-plan" viewBox="0 0 120 120" aria-hidden="true"><rect width="120" height="120" rx="12" fill="rgba(20,24,27,.82)"/>'
+        + '<path d="M' + ox + ' ' + oy + 'L' + ax + ' ' + ay + 'L' + bx + ' ' + by + 'Z" fill="rgba(255,255,255,.16)" stroke="rgba(255,255,255,.5)"/>'
+        + (maison ? '<polygon points="' + poly.map((q) => v(q).join(',')).join(' ') + '" fill="#FF7A3D" stroke="#fff" stroke-width="1.5"/>' : '')
+        + '<circle cx="' + ox + '" cy="' + oy + '" r="5" fill="#fff" stroke="#14181B" stroke-width="2"/>'
+        + '<text x="10" y="18" fill="#fff" font-size="12" font-weight="700">N↑</text></svg>';
+    };
     g.innerHTML = photos.map(({ f, de }) => {
       const a = f.assets, src = (a.sd || a.thumb || a.hd).href, hd = (a.hd || a.sd).href, pr = f.properties;
-      return '<figure><a href="' + esc(hd) + '" target="_blank" rel="noopener"><img src="' + esc(src) + '" alt="Vue de la rue" loading="lazy"></a>'
-        + '<figcaption>' + esc(String(pr.datetime || '').slice(0, 7).split('-').reverse().join('/')) + ' · à ' + Math.round(de) + ' m · Panoramax' + (pr['geovisio:producer'] ? ', ' + esc(pr['geovisio:producer']) : '') + (pr.license ? ' (' + esc(pr.license) + ')' : '') + '</figcaption></figure>';
+      const p = f.geometry.coordinates, az = pr['view:azimuth'];
+      const io = pr['pers:interior_orientation'] || {}, fov = io.field_of_view || 100;
+      const delta = ((cap(p, cible) - az + 540) % 360) - 180;
+      const x = 50 + 50 * Math.tan(delta * RAD) / Math.tan(fov / 2 * RAD);
+      const repere = Math.abs(delta) < fov / 2 - 2 ? '<span class="rue-marque" style="left:' + x.toFixed(1) + '%"><b>La maison</b></span>' : '';
+      return '<figure><div class="rue-photo"><a href="' + esc(hd) + '" target="_blank" rel="noopener"><img src="' + esc(src) + '" alt="Vue de la rue" loading="lazy"></a>' + repere + plan(p, az, fov) + '</div>'
+        + '<figcaption>' + esc(String(pr.datetime || '').slice(0, 7).split('-').reverse().join('/')) + ' · à ' + Math.round(de) + ' m · repère approximatif · Panoramax' + (pr['geovisio:producer'] ? ', ' + esc(pr['geovisio:producer']) : '') + (pr.license ? ' (' + esc(pr.license) + ')' : '') + '</figcaption></figure>';
     }).join('');
   }
   function fermerRue(depuisRetour) {
