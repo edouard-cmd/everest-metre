@@ -422,3 +422,51 @@ a { color: inherit; }
 .vue3d { position: fixed; inset: 0; z-index: 3000; background: #14181B; padding-top: var(--safe-t); }
 .vue3d iframe { display: block; width: 100%; height: 100%; border: 0; }
 .vue3d-fermer { position: absolute; top: calc(10px + var(--safe-t)); left: 10px; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: #fff; color: var(--ink); box-shadow: var(--sh-2); }
+
+/* ---------- règle : je mesure moi-même ---------- */
+.ruler-chip { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 10px 10px 14px; }
+.ruler-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ruler-l b { font: 700 26px/1 var(--f-cond); }
+.ruler-l small { color: #C9CFD2; font-size: 13.5px; line-height: 1.3; }
+.ruler-btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip-btn:disabled { opacity: .45; }
+.chip-btn.chip-ok { background: var(--acc); color: #fff; }
+.ruler-pente { display: inline-flex; align-items: center; gap: 6px; color: #C9CFD2; font-size: 13.5px; font-weight: 600; }
+.ruler-pente select { height: 34px; border-radius: 9px; border: 0; padding: 0 6px; font: 700 14px/1 var(--f-body); }
+.ruler-cross, .ruler-add { display: none; }
+.handle-debut { border-color: var(--acc); width: 26px; height: 26px; margin: -13px 0 0 -13px; }
+.edge-label small { font-weight: 600; opacity: .8; }
+@media (pointer: coarse) {
+  .regle-on .ruler-cross { display: block; position: absolute; z-index: 640; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; pointer-events: none; }
+  .ruler-cross i, .ruler-cross::before, .ruler-cross::after { position: absolute; content: ''; background: #fff; box-shadow: 0 0 0 1px rgba(20,24,27,.7); }
+  .ruler-cross::before { left: 21px; top: 0; width: 2px; height: 16px; } .ruler-cross::after { left: 21px; bottom: 0; width: 2px; height: 16px; }
+  .ruler-cross i { top: 21px; left: 0; width: 44px; height: 2px; background: linear-gradient(90deg, #fff 0 16px, transparent 16px 28px, #fff 28px); box-shadow: none; }
+  .ruler-cross.accroche::before, .ruler-cross.accroche::after { background: var(--acc); }
+  .regle-on .ruler-add { display: grid; place-items: center; position: absolute; z-index: 660; left: 50%; bottom: calc(18px + var(--safe-b, 0px)); width: 68px; height: 68px; margin-left: -34px; border: 0; border-radius: 50%; background: var(--acc); color: #fff; box-shadow: var(--sh-2); }
+  .regle-on .ruler-add .ic { width: 30px; height: 30px; }
+}
+@media (max-width: 899px) { .regle-on .sheet, .regle-on .map-search { display: none; } .regle-on .ruler-chip { top: 12px; } }
+
+/* ---------- choix du calcul et ma mesure ---------- */
+.seg-calcul { display: flex; margin-top: 12px; }
+.seg-calcul button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.seg-calcul .ic { width: 18px; height: 18px; }
+.pan-row.total b { font-weight: 800; }
+.pan-row.total .num { color: var(--ink); }
+.lien { border: 0; background: none; padding: 0; color: var(--acc-ink, var(--acc)); font: 700 15px/1.4 var(--f-body); text-decoration: underline; text-underline-offset: 3px; }
+.lien-row { display: flex; gap: 18px; margin-top: 10px; }
+.sugg li button { display: flex; align-items: center; gap: 10px; }
+
+/* ---------- vue de la rue ---------- */
+.vue-rue { position: fixed; inset: 0; z-index: 3000; background: #14181B; color: #fff; display: flex; flex-direction: column; padding-top: var(--safe-t); }
+.vue-rue header { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 66px; min-height: 64px; position: relative; }
+.vue-rue header b { flex: 1; font: 700 20px/1 var(--f-cond); }
+.vue-rue .vue3d-fermer { top: 10px; }
+.btn-sm { min-height: 38px; padding: 0 12px; font-size: 14px; }
+.rue-galerie { flex: 1; display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 12px calc(16px + var(--safe-b, 0px)); }
+.rue-galerie figure { flex: 0 0 min(92%, 900px); margin: 0; scroll-snap-align: center; display: flex; flex-direction: column; justify-content: center; }
+.rue-galerie img { display: block; width: 100%; height: auto; max-height: 72vh; object-fit: contain; border-radius: 12px; background: #000; }
+.rue-galerie figcaption { color: #C9CFD2; font-size: 13.5px; margin-top: 8px; }
+.rue-vide { margin: auto; text-align: center; color: #C9CFD2; padding: 24px; }
+@media (max-width: 899px) { .sheet[data-state="full"] .seg-resume { display: none; } }
+@media (min-width: 900px) { .seg-resume { display: none; } }

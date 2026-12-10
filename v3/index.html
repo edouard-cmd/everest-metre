@@ -13,7 +13,7 @@
 <link rel="icon" href="assets/icon-192.png">
 <link rel="apple-touch-icon" href="assets/icon-192.png">
 <link rel="stylesheet" href="assets/leaflet.css">
-<link rel="stylesheet" href="app.css?v=3">
+<link rel="stylesheet" href="app.css?v=4">
 </head>
 <body>
 <div id="app" class="app">
@@ -51,10 +51,19 @@
         <button class="fab-sm only-wide" id="btnZoomOut" aria-label="Dézoomer"><svg class="ic"><use href="#i-minus"/></svg></button>
       </div>
       <div class="ruler-chip" id="rulerChip" hidden>
-        <span><b id="rulerLen">0,00 m</b> <small id="rulerHint">Touche la photo pour poser des points</small></span>
-        <button class="chip-btn" id="rulerUndo">Annuler</button>
-        <button class="chip-btn" id="rulerClose">Fermer</button>
+        <div class="ruler-l"><b id="rulerLen">0,00 m</b><small id="rulerHint">Touche la photo pour poser des points</small></div>
+        <div class="ruler-btns">
+          <label class="ruler-pente" id="rulerPenteWrap" title="Pente utilisée pour la surface quand le relevé laser manque">Pente
+            <select id="rulerPente">
+              <option value="0">à plat</option><option value="15">15°</option><option value="20">20°</option><option value="25">25°</option><option value="30">30°</option><option value="35">35°</option><option value="40">40°</option><option value="45">45°</option><option value="50">50°</option><option value="55">55°</option><option value="60">60°</option>
+            </select></label>
+          <button class="chip-btn" id="rulerUndo">Annuler</button>
+          <button class="chip-btn" id="rulerPan" disabled>Fermer le pan</button>
+          <button class="chip-btn chip-ok" id="rulerClose">Terminer</button>
+        </div>
       </div>
+      <div class="ruler-cross" id="rulerCross" aria-hidden="true"><i></i></div>
+      <button class="ruler-add" id="rulerAdd" aria-label="Poser un point sous la croix"><svg class="ic"><use href="#i-plus"/></svg></button>
       <aside class="sheet" id="sheet" data-state="peek" aria-label="Relevé">
         <button class="sheet-grip" id="sheetGrip" aria-label="Agrandir ou réduire le panneau"><i></i></button>
         <div class="sheet-body" id="sheetBody"></div>
@@ -71,6 +80,10 @@
     <div class="modal-backdrop" data-close></div>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle" id="modalCard"></div>
   </div>
+  <div class="vue-rue" id="vueRue" hidden>
+    <header><b>Depuis la rue</b><a class="btn btn-sm" id="rueGoogle" href="#" target="_blank" rel="noopener">Google Street View</a><button class="vue3d-fermer" id="rueFermer" aria-label="Fermer et revenir à la fiche"><svg class="ic"><use href="#i-x"/></svg></button></header>
+    <div class="rue-galerie" id="rueGalerie"></div>
+  </div>
   <div class="vue3d" id="vue3d" hidden>
     <button class="vue3d-fermer" id="vue3dFermer" aria-label="Fermer la 3D et revenir à la fiche"><svg class="ic"><use href="#i-x"/></svg></button>
   </div>
@@ -86,6 +99,7 @@
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-ruler" viewBox="0 0 24 24"><path d="M3.5 15.5 15.5 3.5l5 5-12 12z"/><path d="m7 12 2 2M10 9l2 2M13 6l2 2"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
@@ -120,11 +134,11 @@
 <script src="assets/em.js?v=20261209"></script>
 <script src="assets/leaflet.js"></script>
 <script src="assets/ev3.js?v=20261209c"></script>
-<script src="assets/evm.js?v=20261209"></script>
+<script src="assets/evm.js?v=20261210"></script>
 <script src="js/store.js?v=1"></script>
 <script src="js/ui.js?v=2"></script>
 <script src="js/social.js?v=1"></script>
-<script src="js/metre.js?v=3"></script>
+<script src="js/metre.js?v=4"></script>
 <script src="js/terrain.js?v=1"></script>
 <script src="js/chantiers.js?v=1"></script>
 <script src="js/reseaux.js?v=1"></script>
