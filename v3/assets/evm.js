@@ -88,7 +88,8 @@
    * (surface pan par pan, débords lus dans le nuage) et, quand elle est cohérente, la
    * MAQUETTE (faces et arêtes typées). null quand le LiDAR ne voit pas le bâtiment.
    */
-  async function maquettes(anneaux, voisins) {
+  async function maquettes(anneaux, voisins, avance) {
+    const pas = (x) => { try { if (avance) avance(x); } catch (e) {} };
     if (!window.EV3) throw new Error('moteur EV3 absent');
     const EV3 = window.EV3;
     const laz = await bibliotheques();
@@ -103,10 +104,21 @@
     const vgeoms = (voisins || []).filter((r) => r && r.length > 2).map(versL93);
     const bb = EV3.polygonsBounds(geoms.map((g) => g.coordinates));
     const box = { minX: bb.minX - MARGE, minY: bb.minY - MARGE, maxX: bb.maxX + MARGE, maxY: bb.maxY + MARGE };
+    pas(0.06);
     const tuiles = await dalles(box);
+    pas(0.12);
     if (!tuiles.length) return { erreur: 'nocov', modeles: anneaux.map(() => null) };
     const parts = [];
-    for (const t of tuiles) parts.push(await EV3.loadCopcBox(t.url, box, { fetchRange, lazPerf: laz }));
+    // avancement du téléchargement : chaque morceau reçu rapproche de la fin de la dalle en cours
+    let fait = 0.12;
+    for (let i = 0; i < tuiles.length; i++) {
+      const fin = 0.12 + 0.62 * (i + 1) / tuiles.length;
+      const lire = async (u, a, b) => { const r = await fetchRange(u, a, b); fait += (fin - fait) * 0.18; pas(fait); return r; };
+      parts.push(await EV3.loadCopcBox(tuiles[i].url, box, { fetchRange: lire, lazPerf: laz }));
+      fait = fin; pas(fait);
+    }
+    pas(0.76);
+    await new Promise((ok) => setTimeout(ok, 40)); // laisse l'écran afficher l'étape avant le calcul
     const n = parts.reduce((s, p) => s + p.count, 0);
     const P = { x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n), cls: new Uint8Array(n), count: n };
     let k = 0;
